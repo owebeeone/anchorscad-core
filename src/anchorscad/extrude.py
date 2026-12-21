@@ -5,6 +5,7 @@ Created on 7 Jan 2021
 '''
 
 from collections.abc import Iterable
+from copy import copy
 from abc import ABC, abstractmethod
 from types import FunctionType
 from typing import Any, Callable, Dict, List, Tuple, Union, overload
@@ -16,10 +17,16 @@ from datatrees import datatree, dtfield
 from dataclasses import replace
 import anchorscad_lib.linear as l
 from anchorscad.path_utils import remove_colinear_points
+from anchorscad.polyhedron_from_planes import (
+    EmptyPolyhedron,
+    face_to_cut_plane,
+    polyhedron_from_planes,
+)
 import numpy as np
 import traceback as tb
 import numbers
 import manifold3d as m3d
+import pythonopenscad as posc
 
 
 class DuplicateNameException(Exception):
@@ -682,6 +689,14 @@ class Segment:
         return segments
 
 
+def _line_segments(start, end, attrs):
+    if attrs.fn:
+        return attrs.fn
+    if attrs.fs:
+        return max(1, int(np.ceil(_vlen(end - start) / attrs.fs)))
+    return 4
+
+
 def clean_polygons(points: np.ndarray, colinear_remove: bool, tolerance=EPSILON) -> np.ndarray:
     '''Returns a cleaned polygon. Removes colinear segments.'''
     if colinear_remove and len(points) > 2:
@@ -715,7 +730,7 @@ def clean_polygons(points: np.ndarray, colinear_remove: bool, tolerance=EPSILON)
             points = remove_colinear_points(points, tolerance)
 
     # Remove the last point if it is almost the same as the first.
-    if np.abs(np.sum(points[0] - points[-1])) < tolerance:
+    if _vlen(points[0] - points[-1]) < tolerance:
         points = points[:-1]
 
     return points
@@ -731,6 +746,7 @@ class MappedPolygon:
     ranges: np.ndarray=dtfield(init=False)
     opmap: List[OpMetaData]=dtfield(init=False)
     cleaned_polygons: np.ndarray=dtfield(default=None, init=False)
+    _cleaned_tolerance: float=dtfield(default=None, init=False, repr=False, compare=False)
     
     def __post_init__(self):
         self.points, self.ranges, self.opmap = self.path.polygons_with_map_ops(
@@ -741,20 +757,13 @@ class MappedPolygon:
         '''Returns a cleaned polygon. Removes colinear segments. If colinear_remove
         is False and removes overlappiing end segments.'''
         
-        if self.cleaned_polygons is not None:
-            return self.cleaned_polygons
-    
-        if not self.ranges:
-        
-            # Only remove colinear points if there is no request to segment lines.
-            colinear_remove = not self.meta_data.segment_lines
-            
+        if self.ranges:
+            return self.points
+        if self.cleaned_polygons is None or self._cleaned_tolerance != tolerance:
             self.cleaned_polygons = clean_polygons(
-                self.points, colinear_remove, tolerance=tolerance)
-            
-            return self.cleaned_polygons
-        
-        return self.points
+                self.points.copy(), not self.meta_data.segment_lines, tolerance=tolerance)
+            self._cleaned_tolerance = tolerance
+        return self.cleaned_polygons
 
 
 @datatree
@@ -958,6 +967,8 @@ class Path():
             new_start_indexes = [len(points) - i for i in start_indexes[::-1]]
             start_indexes = [0, *new_start_indexes[:-1]]
             points = points[::-1]
+            if map_builder.opmap is not None:
+                map_builder.opmap.reverse()
         return (points, start_indexes, map_builder)
     
     def points(self, meta_data):
@@ -995,61 +1006,52 @@ class Path():
         return (points,)
     
     def cleaned_polygons(self, meta_data, map_builder_type=None):
+        """Preserve the indexed form of unmodified multi-paths for existing callers."""
         points, ranges, _ = self.polygons_with_map_ops(meta_data, map_builder_type)
-        if ranges:
+        if ranges and not self._modifies_contours():
             return points, ranges
-        
-        # Only remove colinear points if there is no request to segment lines.
-        colinear_remove = not meta_data.segment_lines
-        
-        points = clean_polygons(points, colinear_remove)
-        
-        if self.path_modifier and self.path_modifier.offset != 0:
-            
-            cs = m3d.CrossSection([points])
-            offset = self.path_modifier.offset
-            
-            if cs.is_empty():
-                # AnchorSCAD Paths may be incorrectly ordered. Manifold3D requires a correct order
-                # otherise it will return an empty cross section since it is deemed to be a hole.
-                # TODO: Fix AnchorSCAD to handle multiple paths correctly.
-                cs = m3d.CrossSection([points[::-1]])
-                assert not cs.is_empty(), 'Empty cross section should not happen.'
-            
-            num_segments = meta_data.fn \
-                if self.path_modifier.circular_segments is None \
-                else self.path_modifier.circular_segments
-                
-            if not num_segments:
-                num_segments = 8
-                
-            # This is where we call the manifold/clipper2 offset function.
-            offset_cs = cs.offset(
-                offset, 
-                self.path_modifier.join_type.join_type, 
-                miter_limit=self.path_modifier.mitre_limit, 
-                circular_segments=num_segments)
-            
-            # Remove the negative parts of the offset. This is a workaround for the
-            # when doing a RotateExtrude and the offset caused the path to cross the
-            # Y axis.
-            if self.path_modifier.trim_negx:
-                offset_cs = self._trim_negx(offset_cs)
-            
-            points = offset_cs.to_polygons()
-            
-            return points
-        
-        if self.path_modifier and self.path_modifier.trim_negx:
-            cs = m3d.CrossSection([points])
-            if cs.is_empty():
-                cs = m3d.CrossSection([points[::-1]])
-            cs = self._trim_negx(cs)
-                
-            return cs.to_polygons()
+        return self._clean_rings(points, ranges, meta_data)
 
-        return (points,)
-    
+    def _modifies_contours(self):
+        return self.path_modifier and (self.path_modifier.offset or self.path_modifier.trim_negx)
+
+    def _contours(self, meta_data):
+        """Return coordinate rings only, never a mixture of points and indices."""
+        points, ranges, _ = self.polygons_with_map_ops(meta_data)
+        return self._clean_rings(points, ranges, meta_data)
+
+    def _clean_rings(self, points, ranges, meta_data):
+        if ranges:
+            # Ignore synthetic closure indices, retaining any explicit line endpoint.
+            rings = [points[list(idx[:-1] if idx[-1] == idx[0] else idx)] for idx in ranges]
+        else:
+            rings = [points]
+        if meta_data.segment_lines:
+            # A path can omit the straight closing line. Sample it exactly as
+            # a line operation, including when ranges repeat the first index.
+            for i, ring in enumerate(rings):
+                if len(ring) > 1 and _vlen(ring[-1] - ring[0]) >= EPSILON:
+                    n = _line_segments(ring[-1], ring[0], meta_data)
+                    if n > 1:
+                        extra = np.linspace(ring[-1], ring[0], n + 1)[1:-1]
+                        ring = np.concatenate((ring, extra))
+                rings[i] = ring
+        rings = tuple(clean_polygons(ring, not meta_data.segment_lines) for ring in rings)
+        if not self._modifies_contours():
+            return rings
+        section = _section(rings)
+        modifier = self.path_modifier
+        if modifier.offset and not section.is_empty():
+            segments = modifier.circular_segments
+            if segments is None:
+                segments = meta_data.fn
+            # Fourth positional parameter is circular_segments in v3, quality in v4.
+            section = section.offset(modifier.offset, modifier.join_type.join_type,
+                                     modifier.mitre_limit, segments or 8)
+        if modifier.trim_negx and not section.is_empty():
+            section = self._trim_negx(section)
+        return section.to_polygons()
+
     def _trim_negx(self, cs: m3d.CrossSection):
         min_x, min_y, max_x, max_y = cs.bounds()
         
@@ -1090,22 +1092,14 @@ class Path():
         '''
         if builder is None:
             skip_first_move = False if skip_first_move is None else skip_first_move
-            path_modifier = None
-            if self.path_modifier:
-                if offset:
-                    path_modifier = self.path_modifier.add_offset(offset)
-            elif offset:
-                path_modifier = PathModifier.with_offset(offset)
-            else:
-                skip_first_move = True if skip_first_move is None else skip_first_move
-                
+            path_modifier = self.path_modifier
+            if offset:
+                path_modifier = (path_modifier or PathModifier()).add_offset(offset)
             if metadata and metadata.fn:
-                path_modifier = path_modifier.segments(metadata.fn) \
-                    if path_modifier \
-                    else PathModifier.segments(metadata.fn)
-            
-            builder = PathBuilder(path_modifier=path_modifier)
-        
+                path_modifier = (path_modifier or PathModifier()).segments(metadata.fn)
+            builder = PathBuilder(path_modifier=path_modifier, reverse=self.reverse,
+                                  multi=sum(op.is_move() for op in self.ops) > 1)
+
         # Perform skip on first op if it is a move.
         iterops = iter(self.ops)
         if skip_first_move:
@@ -1454,15 +1448,7 @@ class PathBuilderPrimitives(ABC):
             # Use this object's meta_data if it has it.
             meta_data = self.meta_data if self.meta_data else meta_data
             
-            n = meta_data.fn
-            if not n:
-                if meta_data.fs:
-                    last_pos = self.prev_op.lastPosition()
-                    this_pos = self.point
-                    n = _vlen(this_pos - last_pos) // meta_data.fs
-                else:
-                    n = 4 # Default to 4 segments.
-            
+            n = _line_segments(self.prev_op.lastPosition(), self.point, meta_data)
             for i in range(1, n + 1):
                 t = i / n
                 point = self.base_position(t)
@@ -1488,7 +1474,8 @@ class PathBuilderPrimitives(ABC):
             return extentsof(self.extremes())
             
         def base_position(self, t):
-            return self.point + (t - 1) * self.direction(0)
+            # An override defines the reported tangent, not the segment endpoints.
+            return self.prev_op.lastPosition() * (1 - t) + self.point * t
         
         def transform(self, m):
             params = self._as_non_defaults_dict()
@@ -1843,7 +1830,9 @@ class PathBuilderPrimitives(ABC):
             params = {
                 'end_point': end_point,
                 'centre': centre,
-                'path_direction': self.path_direction}
+                'meta_data': self.meta_data,
+                'path_direction': (not self.path_direction
+                                   if np.linalg.det(m.A[:2, :2]) < 0 else self.path_direction)}
             return (self.__class__, params)
 
         def render_as_svg(self, svg_model):
@@ -1909,7 +1898,7 @@ class PathBuilderPrimitives(ABC):
         assert self.last_op(), "Cannot line to without starting point"
 
         if direction_override is not None:
-            direction_override = np.array(LIST_2_FLOAT(point))
+            direction_override = np.array(LIST_2_FLOAT(direction_override))
     
         return self.add_op(self._LineTo(point=np.array(LIST_2_FLOAT(point)), 
                             prev_op=self.last_op(),
@@ -2587,6 +2576,33 @@ class PathBuilder(PathBuilderPrimitives):
             reverse=self.reverse)
     
 
+def _section(rings):
+    """OpenSCAD paths alternate solid and void at each nesting level."""
+    if hasattr(m3d.CrossSection, 'even_odd'):
+        return m3d.CrossSection.even_odd(list(rings))
+    return m3d.CrossSection(list(rings), m3d.FillRule.EvenOdd)
+
+
+def _indexed(rings):
+    if len(rings) == 1:
+        return (rings[0],)
+    paths = []
+    offset = 0
+    for ring in rings:
+        paths.append(tuple(range(offset, offset + len(ring))))
+        offset += len(ring)
+    return np.concatenate(rings), tuple(paths)
+
+
+def _polygon(model, rings):
+    if not rings:
+        return None
+    if len(rings) > 1:
+        # Supply consistently wound contours to both OpenSCAD and Manifold.
+        rings = _section(rings).to_polygons()
+    return model.Polygon(*_indexed(rings)) if rings else None
+
+
 class ExtrudedShape(core.Shape):
         
     def has_anchor(self, name):
@@ -2631,16 +2647,15 @@ class PolyhedronBuilderContext:
     path: tuple=None
     
     def __post_init__(self):
-        if not self.path:
-            self.path = tuple(range(0, len(self.points)))
-        if len(self.path) < 3:
+        path = tuple(range(len(self.points))) if self.path is None else tuple(self.path)
+        if len(path) > 1 and np.array_equal(self.points[path[0]], self.points[path[-1]]):
+            path = path[:-1]
+        unique_indexes = sorted(set(path))
+        if len(unique_indexes) < 3:
             raise TooFewPointsInPath()
-        unique_indexes = sorted(set(self.path))
-        # Create a set of points with only the points used in path.
         self.vec_points = tuple(to_gvector(self.points[i]) for i in unique_indexes)
-        reverse_map = dict((p, i) for i, p in enumerate(self.path))
-        # Re-map the path to the new indexes.
-        self.vec_path = tuple(reverse_map[p] for p in self.path)
+        reverse_map = {p: i for i, p in enumerate(unique_indexes)}
+        self.vec_path = tuple(reverse_map[p] for p in path)
 
 
 def quad(prev_offs, curr_offs, pi, pj, direction):
@@ -2695,8 +2710,36 @@ class PolyhedronBuilder:
         
     def make_two_ended(self, transforms, direction=True):
         first_offs, last_offs = self.add_sequence(transforms, direction)
+        # A zero terminal scale maps the cap to a point or line. A rotation
+        # sweep has two nonzero basis columns even when one lies along Z.
+        basis = transforms[-1].A[:3, :2]
+        if np.linalg.matrix_rank(basis) < 2:
+            self._close_collapsed_layer(last_offs)
+        else:
+            self.add_end_face(last_offs, not direction)
         self.add_end_face(first_offs, direction)
-        self.add_end_face(last_offs, not direction)
+
+    def _close_collapsed_layer(self, offset):
+        """Weld the apex or ridge and share each ridge edge between both sides."""
+        tip = self.points[offset:]
+        xyz = np.array([p.A3 for p in tip])
+        axis = np.ptp(xyz, axis=0).argmax()
+        _, first, inverse = np.unique(xyz[:, axis], return_index=True, return_inverse=True)
+        self.points[offset:] = [tip[i] for i in first]
+
+        # Each final side quad runs from the previous layer along the top
+        # edge and back. Split at every intervening vertex to avoid T-junctions
+        # when the two sides of a ridge have different subdivisions.
+        sides = len(self.ctxt.vec_path)
+        triangles = []
+        for a, b, c, d in self.faces[-sides:]:
+            left = offset + int(inverse[b - offset])
+            right = offset + int(inverse[c - offset])
+            step = 1 if left < right else -1
+            for j in range(left, right, step):
+                triangles.append((a, j, j + step))
+            triangles.append((a, right, d))
+        self.faces[-sides:] = triangles
 
     def make_loop(self, transforms, direction):
         first_offs, last_offs = self.add_sequence(transforms, direction)
@@ -2712,7 +2755,7 @@ class PolyhedronBuilder:
         
         builders = []
         # paths can be a single path or be a collection of paths.
-        if not paths:
+        if paths is None or len(paths) == 0:
             builders.append(cls(
                 PolyhedronBuilderContext(
                     points,
@@ -2727,6 +2770,49 @@ class PolyhedronBuilder:
                     PolyhedronBuilderContext(points, path)))
 
         return builders
+
+
+class _ExtrusionPolyhedron(posc.Polyhedron):
+    """Keep outward mesh normals internally and use OpenSCAD winding for SCAD."""
+    def collect_args(self, code_dumper):
+        if not code_dumper.DUMPS_OPENSCAD:
+            return super().collect_args(code_dumper)
+        scad = copy(self)
+        scad.faces = [face[::-1] for face in self.faces]
+        return posc.Polyhedron.collect_args(scad, code_dumper)
+
+
+def _polyhedron(model, points, faces):
+    factory = _ExtrusionPolyhedron if model is posc else model.Polyhedron
+    return factory(points=points, faces=faces)
+
+
+def _swept_model(model, rings, transforms, direction, loop=False):
+    """Build each connected component with its own voids before combining them."""
+    def sweep(ring):
+        # The builder expects a counterclockwise profile for a positive sweep.
+        x, y = ring.T
+        x, y = x - x[0], y - y[0]
+        if np.dot(x, np.roll(y, -1)) < np.dot(y, np.roll(x, -1)):
+            ring = ring[::-1]
+        builder = PolyhedronBuilder(PolyhedronBuilderContext(ring))
+        if loop:
+            builder.make_loop(transforms, direction)
+        else:
+            builder.make_two_ended(transforms, direction)
+        return _polyhedron(model, builder.get_points_3d(), builder.faces)
+
+    if len(rings) == 1:
+        return sweep(rings[0])
+    solids = []
+    if rings:
+        for component in _section(rings).decompose():
+            outer, *holes = component.to_polygons()
+            body = sweep(outer)
+            if holes:
+                body = model.Difference()(body, *(sweep(hole) for hole in holes))
+            solids.append(body)
+    return solids[0] if len(solids) == 1 else model.Union()(*solids)
 
 
 class PathGenerator:
@@ -2751,7 +2837,8 @@ class BasicPathGenerator(PathGenerator):
     polygons: tuple=dtfield(init=False)
     
     def get_r_generator(self, metadata):
-        self.polygons = self.path.cleaned_polygons(metadata)
+        rings = self.path._contours(metadata)
+        self.polygons = _indexed(rings) if rings else (np.empty((0, 2)), ())
         if len(self.polygons) == 1:
             self.polygons = self.polygons + (None,)
         fn = metadata.fn
@@ -2880,6 +2967,18 @@ class LinearExtrude(ExtrudedShape):
     fn: int=dtfield(None, doc='The number of facets to use for the extrusion.')
     path_fn: int=dtfield(None, doc='The number of facets to use for the extrusion.')
     use_polyhedrons: bool=dtfield(None, doc='If true will use polyhedrons to generate the extrusion.')
+    cut_planes: tuple=dtfield(
+        (),
+        doc='Optional cut half-spaces as surface_args (path segment names use edge '
+            'anchors). Pass post= in the anchor kwds for a local tilt (e.g. rotX '
+            'around the edge). Anchor +Z is the plane normal; material is kept on '
+            'the -Z side. When edge +Z points into the extrusion (legacy path '
+            'winding), negative tilts clip the volume aggressively.',
+    )
+    cut_planes_debug: bool=dtfield(
+        False,
+        doc='If true with cut_planes set, render only the clip polyhedron (no extrusion).',
+    )
     
     _SCALE=2
     
@@ -3043,15 +3142,182 @@ class LinearExtrude(ExtrudedShape):
                 core.surface_args('azimuth', 'curveX', az_angle=40, rh=1),
                 core.surface_args('azimuth', 'curveX', az_angle=140, rh=1),
                 )),
+        'example8': core.ExampleParams(
+            shape_args=core.args(
+                PathBuilder()
+                    .move([_SCALE * 50, 0])
+                    .spline([
+                        (100 * _SCALE, 100 * _SCALE),
+                        (100 * _SCALE, 100 * _SCALE),
+                        (0, _SCALE * 50)], name='curveX')
+                    .line([_SCALE * 50, 0], 'linear1')
+                    .build(),
+                h=40 * _SCALE,
+                fn=80,
+                cut_planes=(
+                    # core.surface_args(
+                    #     'linear1', 0.5, 0,
+                    #     post=l.rotX(l.angle(degrees=100)),
+                    # ),
+                    core.surface_args(
+                        'curveX', 0.1, 0,
+                        post=l.rotX(l.angle(degrees=120)),
+                    ),
+                ),
+                use_polyhedrons=True,
+                cut_planes_debug=False,
+                ),
+            anchors=(
+                core.surface_args('linear1', 0.5, 0),
+                core.surface_args('curveX', 0, 0),
+                core.surface_args('curveX', 0.1, 0),
+                core.surface_args('curveX', 0.2, 0),
+                core.surface_args('curveX', 0.3, 0),
+                core.surface_args('curveX', 0.4, 0),
+                core.surface_args('curveX', 0.5, 0),
+                core.surface_args('curveX', 0.6, 0),
+                core.surface_args('curveX', 1, 0),
+                core.surface_args('curveX', 1, 120),
+                core.surface_args('azimuth', 'curveX', az_angle=0, rh=1),
+                core.surface_args('azimuth', 'curveX', az_angle=2, rh=1),
+                core.surface_args('azimuth', 'curveX', az_angle=20, rh=1),
+                core.surface_args('azimuth', 'curveX', az_angle=30, rh=1),
+                core.surface_args('azimuth', 'curveX', az_angle=40, rh=1),
+                core.surface_args('azimuth', 'curveX', az_angle=140, rh=1),
+                )),
+        'example9': core.ExampleParams(
+            shape_args=core.args(
+                PathBuilder()
+                    .move([10, 0])
+                    .line([0, 10], 'l1')
+                    .line([20, 10], 'l2')
+                    .line([10, 0], 'l3')
+                    .build(),
+                h=5,
+                fn=32,
+                cut_planes=(
+                    core.surface_args(
+                        'l2', 0.5, 0,
+                        post=l.rotX(l.angle(degrees=10)),
+                    ),
+                ),
+                ),
+            anchors=(
+                # core.surface_args('l1', 0.5, 0),
+                # core.surface_args('l1', 0.5, 2.5),
+                # core.surface_args('l2', 0.5, 0),
+                # core.surface_args('l3', 0.5, 0),
+                )),
+        'example9_cutter': core.ExampleParams(
+            shape_args=core.args(
+                PathBuilder()
+                    .move([10, 0])
+                    .line([0, 10], 'l1')
+                    .line([20, 10], 'l2')
+                    .line([10, 0], 'l3')
+                    .build(),
+                h=5,
+                fn=32,
+                cut_planes=(
+                    core.surface_args(
+                        'l2', 0.5, 0,
+                        post=l.rotX(l.angle(degrees=45)),
+                    ),
+                ),
+                cut_planes_debug=True,
+                ),
+            anchors=(
+                core.surface_args(
+                    'l2', 0.5, 0,
+                    post=l.rotX(l.angle(degrees=45)),
+                ),
+            )),
         }
 
     def render(self, renderer):
         renderer.add_path(self.path)
+        if not self.cut_planes:
+            return self._render_body(renderer)
+        if self.cut_planes_debug:
+            return renderer.add(self._cut_polyhedron_model(renderer))
+        renderer.push(
+            core.ModeShapeFrame.INTERSECT,
+            l.IDENTITY,
+            renderer.get_current_attributes(),
+            'clip',
+            self.__class__.__name__,
+        )
+        try:
+            renderer.add(self._cut_polyhedron_model(renderer))
+            return self._render_body(renderer)
+        finally:
+            renderer.pop()
+
+    def _render_body(self, renderer):
         if self.use_polyhedrons or (self.use_polyhedrons is None and
             renderer.get_current_attributes().use_polyhedrons):
             return self.render_as_polyhedron(renderer)
-        else:
-            return self.render_as_linear_extrude(renderer)
+        return self.render_as_linear_extrude(renderer)
+
+    def _extrusion_bbox_points(self, renderer) -> np.ndarray:
+        polygons = self.path._contours(self.get_path_attributes(renderer))
+        if self.twist and polygons:
+            # Native extrusion may tessellate between our explicit layers.
+            # Rotation preserves radius and linear scaling is bounded by its endpoints.
+            radius = max(np.linalg.norm(p, axis=1).max() for p in polygons)
+            radius *= max(1, *np.abs(self.scale))
+            return np.array([[-radius, -radius, 0], [radius, radius, self.h]])
+        points = []
+        for transform in self.generate_transforms():
+            for poly in polygons:
+                for pt in poly:
+                    v = transform * l.GVector((float(pt[0]), float(pt[1]), 0.0))
+                    points.append(v.A[:3])
+        return np.array(points, dtype=float)
+
+    def _bbox_cut_planes(self, renderer) -> tuple[l.GMatrix, ...]:
+        points = self._extrusion_bbox_points(renderer)
+        if not points.size:
+            return ()
+        min_pt = points.min(axis=0)
+        max_pt = points.max(axis=0)
+        size = max_pt - min_pt
+        post = l.translate(min_pt.tolist())
+        box = core.Box(size.tolist())
+        return tuple(
+            face_to_cut_plane(post * box.face_centre(face), z_outward=True)
+            for face in ('front', 'back', 'left', 'right', 'base', 'top')
+        )
+
+    def _cut_plane_from_anchor(self, anchor: core.AnchorArgs) -> l.GMatrix:
+        '''Build a clip half-space from a path edge anchor.
+
+        Uses the anchor +Z axis as the plane normal (same as coordinate anchors).
+        polyhedron_from_planes keeps material on -Z. When path winding is correct,
+        +Z points away from the surface and an untilted plane is redundant; when
+        +Z points into the extrusion, -Z is outside and tilts remove the body.
+        '''
+        frame = core.apply_at_args(
+            self,
+            *anchor.args_[1][0],
+            **anchor.args_[1][1],
+        )
+        return face_to_cut_plane(frame, z_outward=True)
+
+    def _cut_polyhedron_model(self, renderer):
+        planes = list(self._bbox_cut_planes(renderer))
+        if not planes:
+            return renderer.model.Union()
+        for anchor in self.cut_planes:
+            if not isinstance(anchor, core.AnchorArgs):
+                raise core.IllegalParameterException(
+                    f'cut_planes entries must be AnchorArgs, got {anchor!r}.')
+            planes.append(self._cut_plane_from_anchor(anchor))
+        try:
+            mesh = polyhedron_from_planes(planes)
+        except EmptyPolyhedron:
+            return renderer.model.Union()
+        return _polyhedron(renderer.model, mesh.vertices.tolist(), mesh.faces)
         
     def get_path_attributes(self, renderer):
         metadata = renderer.get_current_attributes()            
@@ -3065,15 +3331,14 @@ class LinearExtrude(ExtrudedShape):
         return metadata
 
     def render_as_linear_extrude(self, renderer):
-        cleaned_polygons = self.path.cleaned_polygons(
-            self.get_path_attributes(renderer))
-        polygon = renderer.model.Polygon(*cleaned_polygons)
-
+        polygon = _polygon(renderer.model, self.path._contours(self.get_path_attributes(renderer)))
+        if polygon is None:
+            return renderer.add(renderer.model.Union())
         params = core.fill_params(
             self, 
             renderer, 
             ('fn',), 
-            exclude=('path', 'use_polyhedrons', 'path_fn'), 
+            exclude=('path', 'use_polyhedrons', 'path_fn', 'cut_planes', 'cut_planes_debug'),
             xlation_table={'h': 'height'})
         return renderer.add(renderer.model.linear_extrude(**params)(polygon))
     
@@ -3090,17 +3355,8 @@ class LinearExtrude(ExtrudedShape):
             for i in range(1, slices + 1))
 
     def render_as_polyhedron(self, renderer):
-        points_paths = self.path.cleaned_polygons(
-            self.get_path_attributes(renderer))
-        builders = PolyhedronBuilder.create_builders_from_paths(points_paths)
-        
-        transforms = self.generate_transforms()
-        for builder in builders:
-            builder.make_two_ended(transforms)
-            renderer.add(
-                renderer.model.polyhedron(
-                    points=builder.get_points_3d(),
-                    faces=builder.faces))
+        rings = self.path._contours(self.get_path_attributes(renderer))
+        renderer.add(_swept_model(renderer.model, rings, self.generate_transforms(), self.h > 0))
         return renderer
     
     def _z_radians_scale_align(self, rel_h, twist_vector):
@@ -3500,27 +3756,9 @@ class RotateExtrude(ExtrudedShape):
             return self.render_rotate_extrude(renderer)
 
     def render_rotate_extrude(self, renderer):
-        points = self.path.cleaned_polygons(self.select_path_attrs(renderer))
-        if len(points) > 1:
-            cpoints = np.concatenate(points)
-            indexes = []
-            count = 0
-            for p in points:
-                indexes.append([range(count, count + len(p))])
-                count += len(p)
-            polygon = renderer.model.Polygon(*cpoints, paths=indexes)
-        else:
-            polygon = renderer.model.Polygon(*points)
-        # min_x, min_y, max_x, max_y = self.bounding_box(points)
-        # if min_x < 0 and max_x > 0:
-        #     # The path is can't be rotated around because it crosses the Y axis.
-        #     # Create a bounding box around the part that crosses the Y axis
-        #     # and difference that.
-        #     if not self.path.path_modifier.trim_negx:
-        #         raise ValueError('Path crosses Y axis and trim_negx is False.')
-        #     sq = renderer.model.square([-min_x + EPSILON, max_y - min_y + EPSILON])
-        #     tsq = renderer.model.translate([min_x - EPSILON, min_y - EPSILON / 2])(sq)
-        #     polygon = renderer.model.difference()(polygon, tsq)
+        polygon = _polygon(renderer.model, self.path._contours(self.select_path_attrs(renderer)))
+        if polygon is None:
+            return renderer.add(renderer.model.Union())
         params = core.fill_params(
             self, 
             renderer, 
@@ -3556,21 +3794,23 @@ class RotateExtrude(ExtrudedShape):
             for i in range(1, segments + 1))
         
     def render_as_polyhedron(self, renderer):
-        builders = PolyhedronBuilder.create_builders_from_paths(
-            self.path.cleaned_polygons(self.select_path_attrs(renderer)))
-        
+        rings = self.path._contours(self.select_path_attrs(renderer))
+        if not rings:
+            return renderer.add(renderer.model.Union())
+        min_x = min(np.min(ring[:, 0]) for ring in rings)
+        max_x = max(np.max(ring[:, 0]) for ring in rings)
+        if min_x < 0 < max_x:
+            raise ValueError("Cannot extrude a shape that spans the Y axis.")
         rotations, transforms = self.generate_transforms(renderer)
-        pos_dir = rotations < 0
-        is_one_revolution = (np.absolute(rotations) + EPSILON) > 1
-        for builder in builders:
-            if is_one_revolution:
-                builder.make_loop(transforms, pos_dir)
-            else:
-                builder.make_two_ended(transforms, pos_dir)
-            renderer.add(
-                renderer.model.polyhedron(
-                    points=builder.get_points_3d(),
-                    faces=builder.faces))
+        if not rotations:
+            return renderer.add(renderer.model.Union())
+        loop = abs(rotations) == 1
+        # make_loop closes the seam. Do not sweep the starting layer twice.
+        if loop:
+            transforms = transforms[:-1]
+        # The angular tangent reverses on the other side of the axis.
+        direction = (rotations < 0) != (min_x < 0)
+        renderer.add(_swept_model(renderer.model, rings, transforms, direction, loop))
         return renderer
 
     def to_3d_from_2d(self, vec_2d, angle: float | l.Angle=0.):

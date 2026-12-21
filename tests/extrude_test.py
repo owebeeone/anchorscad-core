@@ -53,8 +53,8 @@ class ExtrudeTest(TestCase):
     
     def filter_test_method_difference(self, output: str):
         output = output.replace('src/anchorscad/', 'anchorscad/')
+        output = output.replace('src/anchorscad_models/', 'anchorscad_models/')
         output = output.replace('tests/', '')
-        # output = re.sub(r',\s*\d+\s*\n', '\n', output)
         # output = re.sub(r'\s+', ' ', output)
         return output
     
@@ -413,7 +413,7 @@ class ExtrudeTest(TestCase):
             .line([0, 100 * scale], 'linear2')
             .line([0, 0], 'linear3')
             .build(),
-            angle=90
+            angle=90, use_polyhedrons=False  # This golden tests native rotate_extrude.
         )
 
     def testArcArcExtrudeTestObject(self):
@@ -862,39 +862,23 @@ class ExtrudeTest(TestCase):
         result = make_offset_polygon2d(
             path, 1, PathOffsetMaker.OFFSET_ROUND, MockMetaData())
 
-        iterable_assert(self.assertAlmostEqual, result,
-                np.array(
-                    [[ -9.617316  , -10.92388   ],
-                    [ -9.292893  , -10.707107  ],
-                    [  0.70710677,  -0.70710677],
-                    [  0.98768836,  -0.15643448],
-                    [  0.8910065 ,   0.4539905 ],
-                    [  0.70710677,   0.70710677],
-                    [ -9.292893  ,  10.707107  ],
-                    [ -9.843566  ,  10.987688  ],
-                    [-10.453991  ,  10.891006  ],
-                    [-10.760406  ,  10.649448  ],
-                    [-12.201633  ,   8.9619875 ],
-                    [-12.293868  ,   8.835037  ],
-                    [-13.453375  ,   6.942894  ],
-                    [-13.524614  ,   6.803079  ],
-                    [-14.37385   ,   4.752844  ],
-                    [-14.42234   ,   4.6036053 ],
-                    [-14.9403925 ,   2.4457629 ],
-                    [-14.96494   ,   2.2907765 ],
-                    [-15.139053  ,   0.07845914],
-                    [-15.139053  ,  -0.07845914],
-                    [-14.96494   ,  -2.2907765 ],
-                    [-14.9403925 ,  -2.4457629 ],
-                    [-14.42234   ,  -4.6036053 ],
-                    [-14.37385   ,  -4.752844  ],
-                    [-13.524614  ,  -6.803079  ],
-                    [-13.453375  ,  -6.942894  ],
-                    [-12.293868  ,  -8.835037  ],
-                    [-12.201633  ,  -8.9619875 ],
-                    [-10.760406  , -10.649448  ],
-                    [-10.233445  , -10.97237   ]]),
-                places=5)
+        # Manifold 4 evenly divides each round join. The previous snapshot
+        # used a different spacing and a backend-specific first vertex.
+        # Independently construct the unit-radius joins of this convex sector.
+        sector = path.cleaned_polygons(MockMetaData())[0]
+        edges = np.roll(sector, -1, axis=0) - sector
+        normals = np.arctan2(-edges[:, 0], edges[:, 1])
+        expected = []
+        for i, corner in enumerate(sector):
+            start = normals[i - 1]
+            sweep = (normals[i] - start) % (2 * np.pi)
+            steps = max(1, int(np.floor(sweep * MockMetaData.fn / (2 * np.pi) + 0.5)))
+            angles = np.linspace(start, start + sweep, steps + 1)
+            expected.extend(corner + np.column_stack((np.cos(angles), np.sin(angles))))
+
+        first = np.argmin(np.linalg.norm(result - expected[0], axis=1))
+        np.testing.assert_allclose(np.roll(result, -first, axis=0), expected,
+                                   atol=1e-6, rtol=0)
 
     def svg_compare(self, filename: str, svgRenderer: sr.SvgRenderer):
         svg_str = svgRenderer.to_svg_string()

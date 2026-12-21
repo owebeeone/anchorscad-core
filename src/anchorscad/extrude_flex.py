@@ -13,7 +13,7 @@ the extrusion process.
 
 import anchorscad.core as core
 from datatrees import datatree, dtfield
-from anchorscad.extrude import ExtrudedShape, Path, PathBuilder, PolyhedronBuilder, \
+from anchorscad.extrude import ExtrudedShape, Path, PathBuilder, PolyhedronBuilder, _polygon, _swept_model, \
     LinearExtrude, UnknownOperationException, MappedPolygon
 import anchorscad_lib.linear as l
 
@@ -53,56 +53,32 @@ class PathOffsetMaker:
     def offset_polygon(self, size: float):
         '''Returns an offset of the polygon.'''
 
+        if self.mapped_poly.ranges:
+            raise ValueError('A flexible offset requires a single input contour')
         if self.m3d_cs is None:
-            poly = [self.mapped_poly.cleaned()]
-            
-            assert len(poly) > 0, \
-                f'Only one polygon is supported. {poly}'
-            cs = m3d.CrossSection(poly)
-            
-            if cs.is_empty():
-                # AnchorSCAD Paths may be incorrectly ordered. Manifold3D requires a correct order
-                # otherise it will return an empty cross section since it is deemed to be a hole.
-                # TODO: Fix AnchorSCAD to handle multiple paths correctly.
-                cs = m3d.CrossSection([poly[0][::-1]])
-                self.order_reversed = True
-                assert not cs.is_empty(), f'Empty cross section should not happen.'
-            else:
-                self.order_reversed = False
-            
-            self.m3d_cs = cs
-        
-        # If the size is less than the epsilon then we return the original polygon
-        # with the order corrected.
-        if np.abs(size) < self.mapped_poly.epsilon / 2:
-            return self.m3d_cs.to_polygons()[0]
-        
-        # This is where we call the manifold/clipper2 offset function.
-        offsed_cs = self.m3d_cs.offset(
-            size, 
-            self.offset_type.offset_type, 
-            miter_limit=self.miter_limit, 
-            circular_segments=self.circular_segments)
-        
-        polys = offsed_cs.to_polygons()
-        
-        return polys[0]
+            points = self.mapped_poly.cleaned()
+            self.m3d_cs = m3d.CrossSection([points])
+            self.order_reversed = self.m3d_cs.is_empty()
+            if self.order_reversed:
+                self.m3d_cs = m3d.CrossSection([points[::-1]])
+
+        section = self.m3d_cs
+        if abs(size) >= self.mapped_poly.epsilon / 2:
+            section = section.offset(size, self.offset_type.offset_type,
+                                     self.miter_limit, self.circular_segments or 0)
+        rings = section.to_polygons()
+        if len(rings) != 1:
+            raise ValueError(f'A flexible offset requires one contour, got {len(rings)}')
+        return rings[0]
 
 
-def make_offset_polygon2d(path: Path, size: float, offset_type: OffsetType, 
+def make_offset_polygon2d(path: Path, size: float, offset_type: OffsetType,
                           meta_data: core.ModelAttributes, offset_meta_data: core.ModelAttributes=None):
-    '''This is just a test to see if we can use the manifold3d library to do the offsetting.'''
-    if not offset_meta_data:
-        offset_meta_data = meta_data
- 
-    mapped_poly = MappedPolygon(path, meta_data)
-        
-    points = mapped_poly.cleaned();
-    cs = m3d.CrossSection([points])
-    
-    offsed_cs = cs.offset(size, offset_type.offset_type, miter_limit=0.1, circular_segments=offset_meta_data.fn)
-    
-    return offsed_cs.to_polygons()[0]
+    """Return one offset outline, rejecting results that cannot fit a single ring."""
+    segments = (offset_meta_data or meta_data).fn
+    maker = PathOffsetMaker(MappedPolygon(path, meta_data), offset_type,
+                            miter_limit=0.1, circular_segments=segments)
+    return maker.offset_polygon(size)
 
 
 @datatree
@@ -456,8 +432,9 @@ class LinearFlexExtrude(ExtrudedShape):
         return metadata
 
     def render_as_linear_extrude(self, renderer):
-        polygon = renderer.model.Polygon(*self.path.cleaned_polygons(
-            self.get_path_attributes(renderer)))
+        polygon = _polygon(renderer.model, self.path._contours(self.get_path_attributes(renderer)))
+        if polygon is None:
+            return renderer.add(renderer.model.Union())
         params = core.fill_params(
             self, 
             renderer, 
@@ -479,17 +456,8 @@ class LinearFlexExtrude(ExtrudedShape):
             for i in range(1, slices + 1))
 
     def render_as_polyhedron(self, renderer):
-        points_paths = self.path.cleaned_polygons(
-            self.get_path_attributes(renderer))
-        builders = PolyhedronBuilder.create_builders_from_paths(points_paths)
-        
-        transforms = self.generate_transforms()
-        for builder in builders:
-            builder.make_two_ended(transforms)
-            renderer.add(
-                renderer.model.polyhedron(
-                    points=builder.get_points_3d(),
-                    faces=builder.faces))
+        rings = self.path._contours(self.get_path_attributes(renderer))
+        renderer.add(_swept_model(renderer.model, rings, self.generate_transforms(), self.h > 0))
         return renderer
     
     def _z_radians_scale_align(self, rel_h, twist_vector):

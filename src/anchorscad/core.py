@@ -881,9 +881,9 @@ class LazyNamedShape(NamedShapeBase):
     """Provides attributes but no transformation to a maker."""
 
     def to_named_shape(self, shape) -> NamedShape:
-        values = self._as_non_defaults_dict()
-        values["shape"] = shape
-        return NamedShape(**values)
+        return NamedShape(
+            shape=shape, shape_type=self.shape_type, name=self.name, attributes=self.attributes
+        )
 
 
 def mutable_copy(args):
