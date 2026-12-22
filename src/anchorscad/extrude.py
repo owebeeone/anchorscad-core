@@ -3366,6 +3366,30 @@ class LinearExtrude(ExtrudedShape):
         circle_angle = np.arctan2(twist_vector.y, twist_vector.x)
         return eliplse_angle - circle_angle
         
+    def _surface_frame(self, op, t, h, apply_offset):
+        """Frame of the continuous sweep, in the extrusion's local coordinates."""
+        r = h / self.h
+        rate = -np.deg2rad(self.twist)
+        c, s = np.cos(rate * r), np.sin(rate * r)
+        rotation = np.array(((c, -s), (s, c)))
+        delta = np.asarray(self.scale) - 1
+        scale = 1 + r * delta
+        point = rotation @ op.position(t, apply_offset=apply_offset)
+        tangent = rotation @ op.direction_normalized(np.clip(t, 0, 1))
+
+        # Differentiate S(r) R(r) p(t) at constant height and along the sweep.
+        # Hold X in local XY. Projecting the sweep onto its perpendicular
+        # removes the tangential drift that would otherwise roll the anchor.
+        x = _normalize(np.r_[scale * tangent, 0.])
+        drift = delta * point + scale * rate * np.array([-point[1], point[0]])
+        z = _normalize(np.cross(x, np.r_[drift / self.h, 1.]))
+        y = np.cross(z, x)
+        frame = np.eye(4)
+        frame[:3, :3] = np.column_stack((x, y, z))
+        frame[:2, 3] = scale * point
+        frame[2, 3] = h
+        return l.GMatrix(frame)
+
     @core.anchor('Anchor to the path edge and surface.')
     def edge(self, 
              path_node_name, 
@@ -3385,6 +3409,10 @@ class LinearExtrude(ExtrudedShape):
             h: The absolute height of the anchor location.
             rh: The relative height (0-1).
             align_twist: Align the anchor for the twist factor.
+            align_scale: Align for taper. Set both align_twist and align_scale
+                to True for a tangent frame on the continuous surface. X follows
+                the contour in model-local XY and Z is the surface normal.
+                A collapsed contour has no unique tangent.
             apply_offset: If True and the Path has an offset, then the offset will be
                            applied to the position. This provides an easy way to align
                            the anchor to the base Path of the extrusion.
@@ -3401,6 +3429,8 @@ class LinearExtrude(ExtrudedShape):
             op = self.path.name_map.get(path_node_name)
         if not op:
             raise UnknownOperationException(f'Could not find {path_node_name}')
+        if align_twist and align_scale:
+            return self._surface_frame(op, t, h, apply_offset)
         pos = self.to_3d_from_2d(op.position(t), h)
         normal_t = 0 if t < 0 else 1 if t > 1 else t 
         twist_vector = self.to_3d_from_2d(op.position(normal_t, apply_offset=apply_offset), 0)
@@ -3515,7 +3545,8 @@ class LinearExtrude(ExtrudedShape):
                 f'Azimuth not possible for segment "{segment_name}" with {params_str}')
             
         t = azimuth_t[t_index]
-        return self.edge(segment_name, t, h, rh, align_twist, align_scale, apply_offset=apply_offset)
+        return self.edge(segment_name, t, h, rh, align_twist=align_twist,
+                         align_scale=align_scale, apply_offset=apply_offset)
         
 
 @core.shape
