@@ -49,6 +49,9 @@ class RaspberryPiCase(CompositeShape):
                 s.outline_model.bevel_radius
                     + (-s.inner_offset[0] - s.inner_offset[1]) / 2)
     outer_bevel_radius: float=dtfield(self_default=lambda s: s.inner_bevel_radius + s.wall_thickness)
+    fn: int=None
+    fa: float=None
+    fs: float=None
     shell_shape_node: Node[bbox.BoxShell]=dtfield(
         ShapeNode(bbox.BoxShell, 
             {'size': 'outer_size', 
@@ -89,9 +92,6 @@ class RaspberryPiCase(CompositeShape):
     cageof_node: Node=Node(cageof, prefix='rpi_cage_')
     rpi_cage_properties: CageOfProperties=CageOfProperties(
         name='split_box_cage')
-    fn: int=None
-    fa: float=None
-    fs: float=None
     
     EXAMPLE_ANCHORS=(surface_args('shell', 'face_centre', 1),
                      surface_args(

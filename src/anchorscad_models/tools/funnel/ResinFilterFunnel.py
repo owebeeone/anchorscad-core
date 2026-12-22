@@ -63,10 +63,10 @@ class ConePipe(ad.CompositeShape):
     t: float=None
     t_base: float=None
     t_top: float=None
+    fn: int=None
     outer_cone_node: ad.Node=ad.ShapeNode(ad.Cone)
     inner_cone_node: ad.Node=ad.ShapeNode(ad.Cone, suffix='_inner')
     epsilon: float=0.005
-    fn: int=None
     
     EXAMPLE_SHAPE_ARGS=ad.args(h=10, r_base=5, r_top=4, t=2, fn=128)
     EXAMPLE_ANCHORS=()

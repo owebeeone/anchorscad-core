@@ -6,104 +6,59 @@ To install the **core library** from PyPI use the following command:
 ```
 pip install anchorscad-core
 ```
-(Note: The full `anchorscad` package including additional models might not be available on PyPI; check the project repository for installation instructions if needed.) Anchorscad-core package contains all the `anchorscad` tools so in most cases, the yet to be released [`anchorscad`](https://github.com/owebeeone/anchorscad) package is not necessary.
 
-You will also need the following prerequisites:
+Core includes the modeling API, desktop viewer, example runner and a set of models.
+The [AnchorSCAD model library](https://github.com/owebeeone/anchorscad) provides additional examples.
 
--   **[Python](https://www.python.org/) 3.10 or higher**
--   **(Optional) [OpenSCAD](https://openscad.org/)**: Required *only* if you need to render 
-`.scad` files or use OpenSCAD features not yet supported by [PythonOpenSCAD](https://github.com/owebeeone/pythonopenscad). AnchorSCAD can generate meshes directly. If installing OpenSCAD, the a recent development snapshot is recommended (the latest release version from 2021 is no longer reccomended). For multi-part/material `.3mf` export, you need a version with the experimental **`lazy-union`** feature enabled (typically a recent development snapshot).
--   **(Optional) [Graphviz](https://graphviz.org/)**: Required *only* if you want to generate `.dot` or `.svg` graph visualizations of your model hierarchy using `anchorscad_main --graph_write` or `--svg_write`. Highly reccomended though.
+## Requirements
 
-AnchorSCAD uses [PythonOpenSCAD](https://github.com/owebeeone/pythonopenscad.git) which leverages the `manifold3d` library to generate meshes directly. This allows viewing models using the built-in `ad_viewer` without needing OpenSCAD installed. See the main [README section on `ad_viewer`](../README.md#viewing-models-with-ad_viewer) for details.
+- Python 3.10 or newer. Use a virtual environment for each project.
+- The standard installation includes Python OpenSCAD, Manifold and 3MF support.
+- Install [Graphviz](https://graphviz.org/) and put `dot` on PATH for gallery diagrams.
+- The interactive viewer needs a graphical desktop with OpenGL support.
+  On Linux and macOS the PNG renderer also needs a display. On a headless
+  machine use `--no-gen-png` for mesh and SCAD output.
+- Install [OpenSCAD](https://openscad.org/) only for external rendering or to
+  open SCAD scripts. The runner uses Python OpenSCAD by default.
 
-If you want to run from source, you will need to clone the appropriate GitHub repository (`anchorscad-core` or `anchorscad`) and install the dependencies listed in `pyproject.toml`.
+## Install from source
 
-This software is provided under the terms of the LGPL V2.1 license. See the [License](#_f2cn9t1bbfvs) section in this document for more information.
+Clone the repository with Git and run these commands in your terminal.
 
-# Requirements if Running from Source
-All the required PIP packages are provided in the `pyproject.toml` file within the respective source repository (e.g., [anchorscad/pyproject.toml](https://github.com/owebeeone/anchorscad-core/blob/main/pyproject.toml) - ensure you are looking at the correct repository and branch).
-
-[Git](https://git-scm.com/) is also required for cloning the source repositories.
-
-It is highly recommended that a Python IDE be used. While not endorsing any IDE in particular, I have  VS Code work sufficiently well. An old fashioned simple editor and command line execution of shape modules may be used if that is a preference.
-
-## Linux (Debian, Ubuntu, Raspberry Pi OS)
-
-On Linux (Debian, Ubuntu, Raspberry Pi etc based distros), the following commands pasted into a terminal running bash should result in a working environment. Adjust package names (`openscad`, `graphviz`) if needed for your distribution, and remember they are optional depending on your needs.
-
-```bash
-sudo apt update
-# Install prerequisites (OpenSCAD/Graphviz are optional)
-sudo apt install python3 python3-pip git [openscad] [graphviz]
-
-mkdir -p ~/git
-cd ~/git
-
-# Clone the desired repository (core or full)
-# git clone https://github.com/owebeeone/anchorscad-core.git ; cd anchorscad-core
-# OR
-git clone https://github.com/owebeeone/anchorscad.git ; cd anchorscad
-
-# Install Python dependencies
-pip3 install .
+```sh
+git clone https://github.com/owebeeone/anchorscad-core.git
+cd anchorscad-core
+python -m venv .venv
 ```
 
-## Windows
-Download and install the latest versions of:
+Activate with `.venv\Scripts\Activate.ps1` in Windows PowerShell or
+`source .venv/bin/activate` on Linux and macOS. Then run
+`python -m pip install -e .`.
 
--   [Python](https://www.python.org/) 3.10 or higher
--   (Optional) [OpenSCAD](https://openscad.org/) - Latest stable release or development snapshot (see notes above).
--   (Optional) [Graphviz](https://graphviz.org/)
+## Test your installation
 
-Ensure Python and pip are added to your system's PATH during installation.
+Check that Core imports and that an example shape can be constructed.
 
-After installing prerequisites, start a new Command Prompt (`cmd`) or PowerShell terminal and run the following:
-
+```sh
+python -c "import anchorscad as ad; print(ad.Box.example()[1])"
 ```
-cd %USERPROFILE%
-mkdir git   # Don't run if the git directory already exists.
-cd git
-REM Either install the core library or the full package
-- git clone https://github.com/owebeeone/anchorscad-core.git
-- cd anchorscad-core
-REM OR OR
-git clone https://github.com/owebeeone/anchorscad.git
-cd anchorscad
 
-REM Install dependencies defined in pyproject.toml
-pip install .
-REM For development including testing tools, use:
-REM pip install -e ".[dev]"
-```
- 
-## Testing The Installation
-To verify the core functionality, you can try rendering a built-in example module using `anchorscad_main`:
-```bash
-python -m anchorscad.core --shape Box --write
-```
-This will run the default example for the `Box` shape and create output files (like `.scad`, `.stl`) in the `examples_out` directory (because of `--write`).
+Open the interactive desktop viewer.
 
-To test the direct mesh viewing capability (requires necessary dependencies installed, like `manifold3d` and a viewer backend):
-```bash
+```sh
 python -m anchorscad.ad_viewer --module anchorscad --shape Box
 ```
-This should open a window displaying the default Box example.
 
-You can also run a longer test across multiple modules using the runner:
+From a Core checkout, build the tutorial gallery with Graphviz installed.
 
-```bash
-python -m anchorscad.runner.anchorscad_runner <folder_to_scan>
-```
-(Replace `<folder_to_scan>` with the path to your AnchorSCAD models, e.g., `src/anchorscad` if running from a source clone).
-
-To browse the generated files from the runner in a local web server:
-
-```bash
-python -m anchorscad.runner.anchorscad_runner <folder_to_scan> --browse
+```sh
+python -m anchorscad.runner.anchorscad_runner src/anchorscad_models/tutorial
 ```
 
-The generated files will reside in a folder named `generated` in the folder you ran the command from.
+The runner writes a gallery index (`generated/status.json`) and resources under
+`generated/output`. Place options such as `--mesh-backend openscad` or
+`--no-gen-png` before the input directory. See the [gallery guide](../README.md#gallery-rendering)
+and [multi-material notes](multi_material.md).
 
 # Running AnchorSCAD Modules
 

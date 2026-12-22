@@ -10,7 +10,7 @@ version = "0.2.4"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
 ]
-description = "A Python 3D modelling API for generating OpenSCAD source code. This library simplifies the creating of 3D models. This contains only the core API and some generic basic models."
+description = "Parametric 3D modelling in Python with anchors, direct STL and multi-material 3MF export, PNG previews and OpenSCAD source generation."
 readme = "README.md"
 requires-python = ">=3.10"
 classifiers = [
@@ -24,7 +24,7 @@ dependencies = [
     "anchorscad-linear>=0.1.1",
     "datatrees>=0.3.1",
     "xdatatrees>=0.1.0",
-    "pythonopenscad>=2.2.19",
+    "pythonopenscad>=2.4.0",
     "frozendict",
     "dataclasses_json",
     "debugpy",
@@ -40,7 +40,6 @@ dependencies = [
     "numpy-stl",
     "numpy",
     "to_3mf",
-    "matplotlib",
     "pygit2",
 ]
 

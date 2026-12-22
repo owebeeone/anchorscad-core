@@ -1,11 +1,11 @@
 # AnchorSCAD
-AnchorSCAD is a Python 3D modeling API for generating [OpenSCAD](http://www.openscad.org/) source code. This library simplifies the creation of 3D models and includes a suite of completed models, such as Raspberry Pi cases and others.
+AnchorSCAD is a Python library for parametric 3D modeling. Attach shapes using named anchors, then generate STL, multi-material 3MF, PNG previews or [OpenSCAD](https://openscad.org/) source. The default renderer uses Python OpenSCAD and Manifold directly.
+
+Install Core with `python -m pip install anchorscad-core`. See the [installation guide](https://github.com/owebeeone/anchorscad-core/blob/main/docs/InstallingAnchorSCAD.md) for desktop and headless setup.
 
 ## AnchorSCAD Quick Start
 *Author: Gianni Mariani*  
 *Published: March 2022*
-*Latest update: April 2025*
-
 
 AnchorSCAD is a Python 3D modeling API for OpenSCAD. This document covers the minimal set of concepts you need to understand in order to build shapes using AnchorSCAD.
 
@@ -40,12 +40,12 @@ You can use the `--part` and `--material` arguments to view specific components 
 python -m anchorscad.ad_viewer --module anchorscad_models.cases.rpi.rpi5  --shape RaspberryPi5Case
 ```
 
-![AnchorSCAD Viewer Screenshot](assets/ad_viewer_screenshot.png?raw=true)
+![AnchorSCAD Viewer Screenshot](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/ad_viewer_screenshot.png)
 
 # Simple Shape
 AnchorSCAD provides tools to wrap your creations in its own `Shape` class. The example below simplifies to demonstrate how shapes are composed in AnchorSCAD. The code below will print OpenSCAD script text to standard output, rendering a box tube.
 
-![AnchorScad example1](assets/quick_start_example1.png?raw=true)
+![AnchorScad example1](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/quick_start_example1.png)
 
 ```python
 # A simple composition example of a box tube using AnchorSCAD.
@@ -62,7 +62,7 @@ maker.add_at(hole, 'centre')
 print(ad.render(maker).rendered_shape)
 ```
 
-This code demonstrates how to compose models as holes and solids. AnchorSCAD also supports other OpenSCAD compositions like intersection, unions, hull, etc.
+This code demonstrates how to compose models as holes and solids. AnchorSCAD also supports intersections, unions, convex hulls and Minkowski sums. Python OpenSCAD renders both Hull and Minkowski directly through Manifold for 2D profiles and 3D solids.
 
 Things to note from this example:
 - To compose a shape, it must be given a name and a composition mode. In this case, we have two shapes named 'box' and 'hole,' and the compositions are `solid()` and `hole()`.
@@ -71,7 +71,7 @@ Things to note from this example:
 # Composite Shapes
 The following code snippet generates a similar box tube shape as demonstrated in the previous example but as an AnchorSCAD `Shape` class. This demonstrates AnchorSCAD's "parametric" tools. Running this code will generate a file named "**`examples_out/anchorcad_SquarePipe_default_example.scad`**," which can also be imported into other Python programs as shown in the "[SquarePipe](https://github.com/owebeeone/anchorscad-core/blob/main/src/anchorscad_models/basic/SquarePipe.py)" class as a reusable shape.
 
-![AnchorScad example2](assets/quick_start_example2.png?raw=true)
+![AnchorScad example2](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/quick_start_example2.png)
 
 ```python
 import anchorscad as ad
@@ -165,7 +165,7 @@ AnchorSCAD supports multiple additional example shapes using the (unannotated) `
 # Shape Building
 AnchorSCAD has a primary "Shape" type. To use a shape in AnchorSCAD, a name for the shape is **required**. A name is usually a string literal (str object) but can be any immutable, hashable, [repr](https://docs.python.org/3/library/functions.html#repr)-izable object, commonly a tuple of str and int if not a simple str object. Providing a "name" and a Mode to a shape results in a "NamedShape," and other optional attributes can be applied, like color, debug, or other inheritable attributes. An anchor can be applied to provide the orientation and position of the shape. A single instance of a shape could be used multiple times with a different name and `at()` location. Shapes are copied (if mutable) when added to a Maker. Below is an example of a simple Box shape being named and positioned.
 
-![AnchorScad example2](assets/quick_start_maker.png?raw=true)
+![AnchorScad example2](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/quick_start_maker.png)
 
 A Maker is also an `anchorscad.Shape`. A Maker, in particular, is a builder of a node in a shape hierarchy, a collection of other Maker objects. Shapes can have 'anchors' that are used to create frames of reference, i.e., Anchors have both position and orientation. The anchors in a Maker are found by looking up the name specified in the anchor with the named shapes in the Maker itself, and then applying the remaining anchor attributes to the resulting entry. There is a special case that if omitted, the first shape need not be named in the anchor, this can occasionally lead to naming ambiguity but is especially useful in preserving anchor validity when adding nodes to the shape hierarchy.
 
@@ -180,7 +180,7 @@ The `anchorscad_models.basic.SquarePipe` model demonstrates the basic constructi
 
 The resultant shape will consist of a Box with a smaller Box "hole" aligned at the centers, hence a "square pipe".
 
-![AnchorScad example3](assets/quick_start_example3.png?raw=true)
+![AnchorScad example3](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/quick_start_example3.png)
 
 ```python
 import anchorscad as ad
@@ -223,7 +223,7 @@ if __name__ == '__main__':
 
 The `build()` function (called by the dataclass/datatree generated constructor) after the constructor has populated the instance fields is used to create the composite shape then return the Maker object. The returned shape will have its anchors exposed as the CompositeShape object's anchors.
 
-AnchorSCAD modules should call `ad.anchorscad_main()` as its main function call. (use the –write command line argument or add a `MAIN_DEFAULT=ad.ModuleDefault(True)` definition in the module to generate the .scad files in the "examples_out" directory.)  When the module is run as a main program, it will identify all shapes decorated with the `@ad.shape` function and execute and render the shapes with the configured example parameters. These shape python modules can still be imported by other shape python modules to allow for complex multi-python module hierarchical shapes.
+AnchorSCAD modules should call `ad.anchorscad_main()` as its main function call. (use the --write command line argument or add a `MAIN_DEFAULT=ad.ModuleDefault(True)` definition in the module to generate the .scad files in the "examples_out" directory.)  When the module is run as a main program, it will identify all shapes decorated with the `@ad.shape` function and execute and render the shapes with the configured example parameters. These shape python modules can still be imported by other shape python modules to allow for complex multi-python module hierarchical shapes.
 
 Defining shape-specific anchors is done using the `@ad.anchor` as shown with the "inner(self, *args, **kwds)" function. The function name becomes the anchor name. In this case, "inner" anchor references the 'hole' shape within the maker's frame of reference and rotates along the X-axis so that the resulting surface anchor has the Z-axis pointing out of the shape's surface, which is the AnchorSCAD convention.
 
@@ -271,11 +271,46 @@ module default_5_default_5() {
 ```
 
 # Multi-Material and Multi-Part Models
-AnchorSCAD now supports [Multi-Material and Multi-Part models](https://github.com/owebeeone/anchorscad-core/blob/main/docs/multi_material.md) using OpenScad's experimental lazy-union feature when exporting 3mf files but will also generate STL files for each physical part. 
-All example created models will use materials "default" and "anchor". The anchor 
-part of the model is considered "non physical" and may be excluded from slicing if the 
-part is configured appropriately. See the 
-[Multi-Material docs](https://github.com/owebeeone/anchorscad-core/blob/main/docs/multi_material.md) for more information.
+A single physical part can contain several material regions. The gallery runner
+writes a 3MF with those regions kept together and an STL with the printable
+solids merged. Reference anchors stay outside the printable build in portable
+3MF files. See the [multi-material guide](https://github.com/owebeeone/anchorscad-core/blob/main/docs/multi_material.md)
+for slicer settings and how to include visible, nonprintable references.
 
 [See how to keep holes when composing shapes.](https://docs.google.com/document/d/1dzWQPXcKU3TKnAUiqt6m0hTi0N4WW7o3GempQX9IVjQ/edit?usp=sharing)
 
+
+
+## Tangent anchors on a linear extrusion
+
+Use the default edge anchor to keep its local Y axis upright. For a mounting face that follows both twist and taper, enable both alignment flags. Here the attachment point is three quarters of the way up the example extrusion.
+
+```python
+import anchorscad as ad
+
+args, kwargs = ad.LinearExtrude.EXAMPLE_SHAPE_ARGS
+shape = ad.LinearExtrude(*args, **kwargs)
+frame = shape.at("curve", 0.5, rh=0.75, align_twist=True, align_scale=True)
+print(frame)
+```
+
+X follows the contour parallel to the extrusion's own XY plane. Z is normal to the smooth swept surface, with its sign determined by path direction. Y completes the tangent plane. The frame rotates with the model. A collapsed edge has no unique tangent.
+
+## Gallery rendering
+
+The example runner uses Python OpenSCAD with Manifold by default. The standard installation includes the mesh and 3MF writers. Run the following command from a Core source checkout with Graphviz on your PATH. Select the external OpenSCAD executable with `--mesh-backend openscad`.
+
+```sh
+python -m anchorscad.runner.anchorscad_runner src/anchorscad_models/tutorial
+```
+
+For each example or part, `generate_resources` reuses the same rendered regions
+for all requested outputs. STL merges printable solids. 3MF preserves materials
+and reference geometry.
+
+- **Windows** generates coloured PNGs in memory without opening a window.
+- **Linux and macOS** use a hidden OpenGL window for PNGs. On a machine without
+  a graphical display, add `--no-gen-png` to generate SCAD and meshes only.
+
+The `--no-gen-stl` and `--no-gen-3mf` switches work with either backend.
+Direct rendering never launches the OpenSCAD executable.

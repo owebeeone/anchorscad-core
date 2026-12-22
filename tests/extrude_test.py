@@ -92,6 +92,13 @@ class ExtrudeTest(TestCase):
             try:
                 with open(golden_path, 'r') as f:
                     expected_output = f.read()
+                if filename.endswith('.html'):
+                    # Python versions attribute chained calls to different lines.
+                    # Keep the file and require a positive line number, but compare
+                    # geometry and all other HTML content exactly.
+                    trace = r'("trace":\s*\[\s*"[^"]+\.py",\s*)[1-9]\d*(?=\s*\])'
+                    expected_output = re.sub(trace, r'\g<1>LINE', expected_output)
+                    actual_output = re.sub(trace, r'\g<1>LINE', actual_output)
                 self.assertEqual(expected_output, actual_output)
             except FileNotFoundError:
                 self.fail(f"Golden file {golden_path} not found. Run with UPDATE_GOLDEN=1 to create it.")

@@ -19,13 +19,21 @@ LIST_3_FLOAT_0 = l.list_of(l.strict_float, len_min_max=(3, 3), fill_to_min=0.0)
 
 @lru_cache(maxsize=None)  # Cache the normalized paths to avoid recalculating
 def normalize_path(abs_path):
-    # Try to make the path relative to the Python module path (sys.path)
-    for path in sys.path:
-        if abs_path.startswith(path):
-            return os.path.relpath(abs_path, path).replace('\\', '/')
-
-    # If not relative to any Python module path, make it relative to the current working directory
-    return os.path.relpath(abs_path, os.getcwd()).replace('\\', '/')
+    # Prefer the closest import root. A project directory can also contain
+    # the virtual environment where the model package was installed.
+    filename = os.path.abspath(abs_path)
+    roots = {os.path.abspath(entry) for entry in sys.path if entry}
+    for root in sorted(roots, key=len, reverse=True):
+        try:
+            relative = os.path.relpath(filename, root)
+        except ValueError:  # Different Windows drives.
+            continue
+        if relative != os.pardir and not relative.startswith(os.pardir + os.sep):
+            return relative.replace(os.sep, '/')
+    try:
+        return os.path.relpath(filename).replace(os.sep, '/')
+    except ValueError:
+        return filename.replace(os.sep, '/')
 
 
 def get_path_and_line_number(trace):

@@ -1,0 +1,16 @@
+[project]
+name = "anchorscad-core"
+branch = "main"
+remote = "origin"
+tag_prefix = "v"
+github_repo = "owebeeone/anchorscad-core"
+
+[python]
+manifest = "pyproject.toml"
+version = "static"
+
+[release]
+checks = [
+  ["uv", "build", "--out-dir", "dist"],
+  ["uv", "run", "--no-project", "--python", "3.12", "python", "tools/check_release.py", "3.10", "3.12", "3.15"],
+]

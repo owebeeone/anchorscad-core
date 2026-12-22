@@ -35,6 +35,7 @@ SHAFT_MAP = {
     'M1.6' : ShaftDimensions(1.6, 1.8, 1.6),
     'M2' : ShaftDimensions(2.0, 2.4, 2.0),
     'M2.6' : ShaftDimensions(2.6, 2.8, 2.61),
+    '9g' : ShaftDimensions(4.52, 4.8, 4.55),
     'M3' : ShaftDimensions(3.0, 3.25, 2.75),
     'M4' : ShaftDimensions(4.0, 4.06, 3.75),
     'M6' : ShaftDimensions(6.0, 6.14, 6.05),
@@ -46,6 +47,12 @@ SHAFT_MAP = {
 
 HEAD_MAP = {
     
+    '9g' : HeadDimensions(
+                head_top_d=9.5,
+                head_bot_d=4.55,
+                head_protrusion_height=2,
+                head_mid_depth=0.1,
+                head_countersink_depth=2),
     'M3' : HeadDimensions(
                 head_top_d=6.2,
                 head_bot_d=3.25,

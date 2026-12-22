@@ -82,8 +82,8 @@ def file_path_to_module_path(fpath):
 
 
 def prepend_path(new_entry, curr_path):
-    if curr_path is None:
-        return new_entry
+    if not curr_path:
+        return None, new_entry
     path_elems = curr_path.split(PATH_SEPARATOR)
     # Check if new_entry is already found in the current path.
     for p in path_elems:
@@ -148,15 +148,14 @@ class ExampleRunner:
     cumulative_error_text: list = field(default_factory=list)
     old_stderr: object = None
     old_stdout: object = None
-    openscad_properties: OpenscadProperties = field(init=False)
+    openscad_properties: OpenscadProperties = field(init=False, default=None)
     source_repo: rs.SourceRepo = None
     attempted_source_repo: bool = False
     copied_source_filename: str = None
 
     def __post_init__(self):
         self.module_dir = os.path.sep.join(self.module_name.split('.'))
-        self.openscad_properties = openscad_exe_properties()
-        
+
     def set_source_repo(self, clz):
         if self.attempted_source_repo:
             return
@@ -177,6 +176,7 @@ class ExampleRunner:
                 self.out_dir,
                 out_file_name)
             try:
+                os.makedirs(os.path.dirname(path_to_copy), exist_ok=True)
                 shutil.copy2(source_file, path_to_copy)
             except FileNotFoundError as e:
                 print(f"Error copying source file {source_file} to {self.copied_source_filename}: {e}")
@@ -239,63 +239,62 @@ class ExampleRunner:
         if part_name:
             runner_example.part_name = part_name
         runner_example.scad_file = rel_filename
-        obj.write(scad_full_path)
 
         stl_rel_filename, runner_example, stl_full_path = self.gen_filenames_and_runner(
             clz, example_name, base_example_name, 'stl', sanitized_part_name
         )
-        runner_example.stl_file = stl_rel_filename
-
-        f3mf_rel_filename, runner_example, f3mf_full_path = self.gen_filenames_and_runner(
+        f3mf_rel_filename, _, f3mf_full_path = self.gen_filenames_and_runner(
             clz, example_name, base_example_name, '3mf', sanitized_part_name
         )
-        runner_example.f3mf_file = f3mf_rel_filename
-
-        png_rel_filename, runner_example, png_full_path = self.gen_filenames_and_runner(
+        png_rel_filename, _, png_full_path = self.gen_filenames_and_runner(
             clz, example_name, base_example_name, 'png', sanitized_part_name
         )
-        runner_example.png_file = png_rel_filename
+        stl = stl_full_path if self.argp.gen_stl else None
+        three_mf = f3mf_full_path if self.argp.gen_3mf else None
+        png = png_full_path if self.argp.gen_png else None
 
-        err_rel_filename, runner_example, err_full_path = self.gen_filenames_and_runner(
+        if self.argp.mesh_backend == 'manifold':
+            from pythonopenscad import generate_resources
+
+            width, height = map(int, self.argp.imgsize.split(',')) if png else (800, 600)
+            written = generate_resources(obj, scad=scad_full_path, stl=stl, three_mf=three_mf,
+                                         png=png, width=width, height=height)
+            runner_example.stl_file = stl_rel_filename if 'stl' in written else None
+            runner_example.f3mf_file = f3mf_rel_filename if 'three_mf' in written else None
+            runner_example.png_file = png_rel_filename if 'png' in written else None
+            return
+
+        obj.write(scad_full_path)
+        if not (png or stl or three_mf):
+            return
+
+        err_rel_filename, _, err_full_path = self.gen_filenames_and_runner(
             clz, example_name, base_example_name, 'openscad.err.txt', sanitized_part_name
         )
-        runner_example.openscad_err_file = err_rel_filename
-
-        out_rel_filename, runner_example, out_full_path = self.gen_filenames_and_runner(
+        out_rel_filename, _, out_full_path = self.gen_filenames_and_runner(
             clz, example_name, base_example_name, 'openscad.out.txt', sanitized_part_name
         )
+        runner_example.openscad_err_file = err_rel_filename
         runner_example.openscad_out_file = out_rel_filename
-
-        wait_result = self.run_openscad(
-            stl_full_path,
-            f3mf_full_path,
-            png_full_path,
-            scad_full_path,
-            out_full_path,
-            err_full_path,
+        runner_example.openscad_exit_status = self.run_openscad(
+            stl, three_mf, png, scad_full_path, out_full_path, err_full_path
         )
-        if wait_result != 0:
-            # Command failed.
-            if not os.path.exists(runner_example.png_file):
-                runner_example.png_file = None
-            if not os.path.exists(runner_example.stl_file):
-                runner_example.stl_file = None
-            if not os.path.exists(runner_example.f3mf_file):
-                runner_example.f3mf_file = None
-        
+        if png and png.is_file():
+            runner_example.png_file = png_rel_filename
+        if stl and stl.is_file():
+            runner_example.stl_file = stl_rel_filename
+        if three_mf and three_mf.is_file():
+            runner_example.f3mf_file = f3mf_rel_filename
         runner_example.openscad_err_file_size = os.stat(err_full_path).st_size
         runner_example.openscad_out_file_size = os.stat(out_full_path).st_size
-        runner_example.openscad_exit_status = wait_result
 
     def parts_writer(self, parts: Dict[str, Any], clz, example_name, base_example_name):
         for part_name, obj in parts.items():
             self.file_writer(obj, clz, example_name, base_example_name, part_name)
 
     def run_openscad(self, stl_file, f3mf_file, png_file, scad_file, out_file, err_file):
-        if not self.argp.gen_stl:
-            stl_file = None
-        if not self.argp.gen_3mf:
-            f3mf_file = None
+        if self.openscad_properties is None:
+            self.openscad_properties = openscad_exe_properties()
         cmd = make_openscad_stl_command_line(
             self.openscad_properties, stl_file, f3mf_file, png_file, scad_file, self.argp.imgsize
         )
@@ -528,17 +527,27 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
         self.argq.set_defaults(recursive=None)
 
         self.argq.add_argument(
+            '--mesh-backend', dest='mesh_backend', choices=('openscad', 'manifold'), default='manifold',
+            help='Use Python OpenSCAD with Manifold (default) or the external OpenSCAD executable.',
+        )
+        self.argq.add_argument(
+            '--no-gen-png', dest='gen_png', action='store_false',
+            help='Skip PNG previews. Manifold previews use the Python OpenSCAD OpenGL viewer.',
+        )
+        self.argq.set_defaults(gen_png=True)
+
+        self.argq.add_argument(
             '--no-gen-stl',
             dest='gen_stl',
             action='store_false',
-            help='Does not request OpenSCAD to generate stl.',
+            help='Skip generation of stl.',
         )
 
         self.argq.add_argument(
             '--gen-stl',
             dest='gen_stl',
             action='store_true',
-            help='Requests OpenSCAD to generate stl.',
+            help='Generate stl.',
         )
         self.argq.set_defaults(gen_stl=GENERATE_STL_DEFAULT)
 
@@ -546,16 +555,16 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             '--no-gen-3mf',
             dest='gen_3mf',
             action='store_false',
-            help='Does not request OpenSCAD to generate 3mf.',
+            help='Skip generation of 3mf.',
         )
 
         self.argq.add_argument(
             '--gen-3mf',
             dest='gen_3mf',
             action='store_true',
-            help='Requests OpenSCAD to generate 3mf.',
+            help='Generate 3mf.',
         )
-        self.argq.set_defaults(gen_stl=GENERATE_3MF_DEFAULT)
+        self.argq.set_defaults(gen_3mf=GENERATE_3MF_DEFAULT)
 
         self.argq.add_argument(
             '--out_file_format',

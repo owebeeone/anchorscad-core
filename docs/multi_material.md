@@ -1,15 +1,19 @@
 # Multi-Material and Multi-Part Support in AnchorSCAD
 
 ## Introduction
-The current development version of OpenSCAD has minimal support for generating multiple models
-from a single .scad file. This is called "Lazy Union". The implicit union for all top level shapes 
-are rendered as separate models into 3mf files. AnchorSCAD now uses this experimental openscad
-"lazy union" feature together with new `Part`, `Material`, and `MaterialMap` attributes to create Lazy Union enabled files.
+The example runner writes multi-material 3MF directly through Python OpenSCAD.
+Each printable part can contain several named material regions in a shared coordinate system.
+The top-level lazy union keeps those regions separate until export. No external OpenSCAD
+installation or experimental preference is required for this path.
 
-This allows a single AnchorSCAD model to define multiple distinct objects, potentially with different materials, which can be useful for multi-material printing, defining support structures, or creating complex assemblies.
+The main preview includes reference geometry such as coordinate anchors. Portable
+3MF stores these references outside the printable build, so some readers hide them.
+STL combines the printable solids and loses material information. For a physical
+part alone, use its individual output file.
 
-(Note that the lazy-union feature needs to be enabled in the Preferences->Features menu or
-the '--enable lazy-union' CLI option.)
+If you render the generated SCAD with the external OpenSCAD backend, use a build
+that supports the experimental `lazy-union` option for separate regions.
+
 
 
 ## Part, Material, and MaterialMap Classes
@@ -188,33 +192,29 @@ default_5_sphere_9_cured();
 ... rest of definitions
 ```
 
-## Slicer Support
+## Slicer support
 
-Both Prusa and Orca slicers will import geometry from an OpenSCAD generated 3mf file, however to ensure the Z axis is not broken when loading the file you must respond "Yes" to the dialog that says: 
+For printing, open the physical 3MF for the part you want to fabricate. Keep
+the material meshes together as one object with multiple parts if your slicer
+asks. Check each region's filament assignment and inspect the sliced preview.
+A material name identifies a design region, not a specific printer slot.
 
+![OrcaSlicer preview of the multi-material example](assets/multu-material-examp.png?raw=true)
+
+To inspect reference geometry in a slicer, request nonprintable build items
+explicitly. The following example uses the combined model, which retains
+the anchors. The default runner writes portable files instead.
+
+```python
+import anchorscad as ad
+from pythonopenscad import generate_resources
+
+maker, _ = ad.LinearExtrude.example()
+model = ad.render(maker).rendered_shape
+generate_resources(model, three_mf="with-anchors.3mf", slicer_references=True)
 ```
-This file contains several objects positioned at multiple heights.
-Instead of considering them as multiple objects, should 
-the file be loaded as a single object having multiple parts?
-```
 
-Sadly, this limits the ability to turn off and on various parts of the model. For example, example-anchors should in theory not be sliced as they're just for a visual cues however the
-"part type" setting can be used to cause it not to be rendered in the final gcode.
-
-Also, Orca's method for selecting a part is somewhat unintuitive compared to Prusa slicer. Some more serious UI work needs to be done here.
-
-Here is a screenshot of Orca showing the sliced test model.
-
-![Multi Material](assets/multu-material-examp.png?raw=true)
-
-## Future
-
-If OpenSCAD keeps the experimental lazy-union support into the next release, I think this
-level of part and material support is sufficient for AnchorSCAD to be useful.
-
-I want to automate the workflow even more. AnchorSCAD has a generic 3mf file reader/writer 
-that extends the datatrees/dataclasses module into xdatatrees. The goal is to make it simpler
-to generate 3mf project files directly. I'm hoping to one day render directly to printer
-without having to fire up the GUI for the slicer. In particular, filament to material mapping
-somewhat difficult since material names are lost using the lazy-union feature, though part information might help mitigate this.
-
+OrcaSlicer and PrusaSlicer can display these separate references while excluding
+them from toolpaths. Verify printability in the slicer before printing, especially
+if importing into other tools. For Orca project templates and explicit filament
+mapping, see [Python OpenSCAD](https://github.com/owebeeone/pythonopenscad).

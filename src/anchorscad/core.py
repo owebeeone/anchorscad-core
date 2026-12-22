@@ -891,7 +891,7 @@ def mutable_copy(args):
     are converted to dict."""
     result = list(args)
     for i in range(len(result)):
-        if isinstance(result[i], dict):
+        if isinstance(result[i], (dict, frozendict)):
             t = {}
             for k, v in result[i].items():
                 t[k] = copy.deepcopy(v)
