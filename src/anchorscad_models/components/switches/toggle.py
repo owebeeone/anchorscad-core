@@ -348,7 +348,7 @@ class RockerSwitchKCD3CaseLowProfile(ad.CompositeShape):
 
 
 # Standard boilerplate for running and generating models
-MAIN_DEFAULT = ad.ModuleDefault(all=2, write_stl_mesh_files=False) # Generate all default outputs
+MAIN_DEFAULT = ad.ModuleDefault(all=2, write_stl_mesh_files=True) # Generate all default outputs
 
 if __name__ == "__main__":
     ad.anchorscad_main()

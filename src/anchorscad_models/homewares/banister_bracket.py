@@ -210,7 +210,7 @@ class BanisterBracket(ad.CompositeShape):
         for j in range(2):
             offset = -self.screw_offset if j == 0 else self.screw_offset
             for i, anchor in enumerate((('back', 1), ('back', 3))):
-                screw_maker = screw_shape.composite(('screw', i, j)).at('top')
+                screw_maker = screw_shape.composite(('screw', i, j)).at('screw_cage', 'top')
                 maker.add_at(
                     screw_maker, 
                     'outer_cage', 'face_edge', *anchor, 

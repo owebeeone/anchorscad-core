@@ -74,6 +74,7 @@ class CurtainEndCap(ad.CompositeShape):
 
     EXAMPLE_SHAPE_ARGS=ad.args()
     EXAMPLE_ANCHORS=()
+    EXAMPLES_EXTENDED={'preview': ad.ExampleParams(shape_args=ad.args(fn=64), anchors=())}
 
     def build(self) -> ad.Maker:
         # Not much to do here, just build the rotate_extrude shape and name it.

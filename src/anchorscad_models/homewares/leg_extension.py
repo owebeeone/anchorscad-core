@@ -129,7 +129,7 @@ class LegExtension(ad.CompositeShape):
         screw_shape = self.screw_hole_node()
 
         for i, anchor in enumerate(self.screw_positions):
-            screw_maker = screw_shape.composite(('screw', i)).at('top', post=ad.tranZ(-self.epsilon))
+            screw_maker = screw_shape.composite(('screw', i)).at('screw_cage', 'top', post=ad.tranZ(-self.epsilon))
             maker.add_at(screw_maker, anchor=anchor)
 
         return maker

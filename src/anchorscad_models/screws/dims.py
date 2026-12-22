@@ -28,25 +28,32 @@ class HeadDimensions(object):
     head_countersink_depth: float
     
     def overall_screw_head_height(self):
-        return self.head_countersink_depth + self.head_mid_depth; 
+        return self.head_countersink_depth + self.head_mid_depth
 
 
 SHAFT_MAP = {
     'M1.6' : ShaftDimensions(1.6, 1.8, 1.6),
     'M2' : ShaftDimensions(2.0, 2.4, 2.0),
+    'M2.5' : ShaftDimensions(2.5, 2.7, 2.5),
     'M2.6' : ShaftDimensions(2.6, 2.8, 2.61),
-    '9g' : ShaftDimensions(4.52, 4.8, 4.55),
     'M3' : ShaftDimensions(3.0, 3.25, 2.75),
     'M4' : ShaftDimensions(4.0, 4.06, 3.75),
     'M6' : ShaftDimensions(6.0, 6.14, 6.05),
     'BUGLE_14g-10' : ShaftDimensions(6.3, 6.7, 6.4),
     'DECK_10g-10' : ShaftDimensions(4.8, 5.1, 4.9),
     'WOOD_10g' : ShaftDimensions(4.6, 4.6, 4.3),
+    '9g' : ShaftDimensions(4.52, 4.8, 4.55),
+    '9g-a' : ShaftDimensions(4.48, 4.8, 4.53),
     }
 
 
 HEAD_MAP = {
-    
+    '9g-a' : HeadDimensions(
+                head_top_d=11.5,
+                head_bot_d=4.55,
+                head_protrusion_height=2,
+                head_mid_depth=0.1,
+                head_countersink_depth=2),
     '9g' : HeadDimensions(
                 head_top_d=9.5,
                 head_bot_d=4.55,
@@ -72,8 +79,7 @@ HEAD_MAP = {
                 head_bot_d=4.9,
                 head_protrusion_height=1,
                 head_mid_depth=0.7,
-                head_countersink_depth=3.2)
-    ,
+                head_countersink_depth=3.2),
     'WOOD_10g' : HeadDimensions(
                 head_top_d=8.5,
                 head_bot_d=4.3,
