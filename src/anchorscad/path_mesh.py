@@ -448,9 +448,70 @@ def circular_range(start_end: Tuple[int, int], size: int) -> List[int]:
         yield curr
         
         
+def _ordered_boundaries(boundaries, n, m):
+    """Validate local indices and preserve the cyclic order on both rings."""
+    pairs = []
+    for i, j in boundaries:
+        if not (isinstance(i, (int, np.integer)) and isinstance(j, (int, np.integer))
+                and 0 <= i < n and 0 <= j < m):
+            raise ValueError("Boundary indices must be local vertices of their rings")
+        pairs.append((int(i), int(j)))
+    pairs.sort()
+    if pairs:
+        start = pairs[0][1]
+        for (i, j), (k, end_j) in zip(pairs, pairs[1:]):
+            if i == k or (end_j - start) % m <= (j - start) % m:
+                raise ValueError("Boundaries must be unique and in matching cyclic order")
+    return pairs
+
+
+def _constrain_matches(helper, pairs):
+    """Set ordered connection ranges, never crossing a required pair.
+
+    Each step consumes an outline edge on one side. Record the opposite
+    vertex for each edge on side 1. Two successive records delimit the fan
+    of triangles at the shared vertex, including across the closing seam.
+    """
+    n, m = helper.distances_sq.shape
+    opposite = [None] * n
+    for (i, j), (k, end_j) in zip(pairs, pairs[1:] + pairs[:1]):
+        na, nb = (k - i) % n or n, (end_j - j) % m or m
+        a = (i + np.arange(na + 1)) % n
+        b = (j + np.arange(nb + 1)) % m
+        distances = helper.distances_sq[np.ix_(a, b)]
+        closest_b = distances.argmin(axis=1)
+        closest_a = distances.argmin(axis=0)
+        u = v = 0
+        while u < na:
+            if v < nb:
+                # Follow the nearer match if only one side needs to advance.
+                # Otherwise take the shorter diagonal, as in fix_quad.
+                advance_a = closest_a[v] > u
+                advance_b = closest_b[u] > v
+                if advance_a == advance_b:
+                    advance_a = distances[u + 1, v] <= distances[u, v + 1]
+                if not advance_a:
+                    v += 1
+                    continue
+            opposite[a[u]] = b[v]
+            u += 1
+        # Remaining side 2 edges belong to the fan at k.
+
+    if len(set(opposite)) == 1:
+        # A fan spanning an entire ring would reuse its closing edge. Split
+        # the spans proportionally in this extreme case, retaining every pin.
+        for (i, j), (k, end_j) in zip(pairs, pairs[1:] + pairs[:1]):
+            na, nb = (k - i) % n or n, (end_j - j) % m or m
+            for u in range(na):
+                opposite[(i + u) % n] = (j + u * nb // na) % m
+
+    helper.side1.fixed_ranges = list(zip(opposite[-1:] + opposite[:-1], opposite))
+
+
 def _create_tesselator_helper(
-    points1: np.array, index_offset1: int, points2: np.array, index_offset2: int) \
-    -> _TesselatorHelper:
+    points1: np.array, index_offset1: int, points2: np.array, index_offset2: int,
+    boundaries=(),
+) -> _TesselatorHelper:
     '''Creates a tesselator helper for the given points and index offsets.'''
   
     # Make sure the index offsets are valid.
@@ -464,17 +525,22 @@ def _create_tesselator_helper(
         points1, points2, index_offset1, index_offset2 = \
             points2, points1, index_offset2, index_offset1
         flipped = True
+        boundaries = [(j, i) for i, j in boundaries]
 
+    pairs = _ordered_boundaries(boundaries, len(points1), len(points2))
     helper = _TesselatorHelper(points1, index_offset1, points2, index_offset2, flipped)
 
-    helper.perform_tesselation()
-    
-    return helper      
+    if pairs:
+        _constrain_matches(helper, pairs)
+    else:
+        helper.perform_tesselation()
+    return helper
     
 
 def tesselate_between_paths(
-        points1: np.array, index_offset1: int, points2: np.array, index_offset2: int) \
-        -> Tuple[np.array, ...]:
+        points1: np.array, index_offset1: int, points2: np.array, index_offset2: int,
+        *, boundaries=(),
+) -> Tuple[np.array, ...]:
     '''
     Creates a tesselation of the given points, where each point in the first set
     is connected to its closest point in the second set modulo the differing number
@@ -490,13 +556,15 @@ def tesselate_between_paths(
     index_offset1: The index offset for the first set of points.
     points2: An ndarray of shape (M, D) containing points in the second set.
     index_offset2: The index offset for the second set of points.
+    boundaries: Optional pairs of local vertex indices (one per ring). Each
+        pair must be connected. Search only within corresponding cyclic spans.
 
     Returns:
     A list of faces, where each face is an array of indices with the given offsets
     applied.
     '''
     
-    helper = _create_tesselator_helper(points1, index_offset1, points2, index_offset2)
+    helper = _create_tesselator_helper(points1, index_offset1, points2, index_offset2, boundaries)
 
     return helper.tesselation()
 

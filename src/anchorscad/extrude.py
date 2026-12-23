@@ -2604,27 +2604,121 @@ def _polygon(model, rings):
     return model.Polygon(*_indexed(rings)) if rings else None
 
 
+class PathFactory(ABC):
+    """Supply local outlines and exact sweep derivatives for either extrusion."""
+
+    @abstractmethod
+    def samples(self, attrs: core.ModelAttributes, *, twist=0, scale=(1, 1),
+                slices=1) -> Iterable[float]:
+        """Yield the ordered render parameters from 0 to 1, including both ends."""
+
+    @abstractmethod
+    def layer(self, r: float) -> tuple[float, Path]:
+        """Return (height in mm or angle in degrees, local outline) for any r in [0, 1]."""
+
+    @abstractmethod
+    def derivative(self, r: float, name: Any, t: float) -> tuple[float, float, float]:
+        """Return (dx/dr, dy/dr, dposition/dr) at fixed segment name and t before transforms."""
+
+    def boundaries(self, r: float) -> dict[Any, tuple[Any, float]]:
+        """Map stable feature keys to (segment name, t) at sampled outline vertices."""
+        return {}
+
+
+def _factory_boundaries(path, ring, selectors):
+    """Resolve declared features against the cleaned, consistently wound outline."""
+    indices = {}
+    for key, selector in selectors.items():
+        op, t = _surface_segment(path, selector)
+        point = op.position(t)
+        matches = np.flatnonzero(np.linalg.norm(ring - point, axis=1) <= EPSILON)
+        if len(matches) != 1:
+            raise ValueError(f"Boundary {key!r} must identify one retained outline vertex")
+        indices[key] = int(matches[0])
+    return indices
+
+
+def _factory_layer(factory, r):
+    if not 0 <= r <= 1:
+        raise ValueError("Factory parameter r must be between 0 and 1")
+    position, path = factory.layer(r)
+    if not isinstance(path, Path) or not np.isfinite(position):
+        raise ValueError("Factory layer must return a finite position and a Path")
+    return float(position), path
+
+
+def _factory_samples(shape, attrs):
+    if shape.fn:
+        attrs = attrs.with_fn(shape.fn)
+    options = {}
+    if isinstance(shape, LinearExtrude):
+        options = dict(twist=shape.twist, scale=shape.scale, slices=shape.slices)
+    values = tuple(shape.path.samples(attrs, **options))
+    if (len(values) < 2 or values[0] != 0 or values[-1] != 1
+            or not np.isfinite(values).all() or np.any(np.diff(values) <= 0)):
+        raise ValueError("Factory samples must increase from 0 to 1 including both endpoints")
+    return values
+
+
+def _factory_mesh(shape, renderer, rotational):
+    attrs = renderer.get_current_attributes()
+    path_attrs = shape.select_path_attrs(renderer) if rotational else shape.get_path_attributes(renderer)
+    rings, positions, boundaries = [], [], []
+    for r in _factory_samples(shape, attrs):
+        position, path = _factory_layer(shape.path, r)
+        contours = path._contours(path_attrs)
+        if len(contours) != 1:
+            raise ValueError("Factory layers require a single outline")
+        rings.append(_profile_ring(contours[0], position))
+        positions.append(position)
+        boundaries.append(_factory_boundaries(path, rings[-1], shape.path.boundaries(r)))
+        renderer.add_path(path)
+
+    extent = shape.angle if rotational else shape.h
+    loop = rotational and abs(abs(extent) - 360) <= EPSILON
+    if loop:
+        first, last = rings[0], rings.pop()
+        positions.pop()
+        shift = np.argmin(np.linalg.norm(last - first[0], axis=1))
+        if len(first) != len(last) or not np.allclose(
+                first, np.roll(last, -shift, axis=0), rtol=0, atol=EPSILON):
+            raise ValueError("Full turn requires matching factory outlines at the seam")
+        last_keys = {key: (idx - shift) % len(last) for key, idx in boundaries.pop().items()}
+        if last_keys != boundaries[0]:
+            raise ValueError("Full turn requires matching factory boundaries at the seam")
+    if rotational:
+        steps = np.diff([*positions, extent] if loop else positions)
+        if np.any(np.abs(steps) >= 180):
+            raise ValueError("Factory must sample rotation in steps smaller than 180 degrees")
+    return _layer_mesh(shape, rings, positions, extent, rotational, loop, boundaries)
+
+
 class _DefaultExtent(int):
     """Keep the numeric constructor defaults distinguishable from explicit values."""
 
 
-def _profile_extent(profile, value, rotational):
-    if profile is None:
+def _sweep_extent(path, profile, value, rotational):
+    if isinstance(path, PathFactory):
+        if profile is not None:
+            raise ValueError("A PathFactory cannot be combined with a profile")
+        start, _ = _factory_layer(path, 0)
+        extent, _ = _factory_layer(path, 1)
+    elif profile is None:
         return int(value) if isinstance(value, _DefaultExtent) else value
-    if not isinstance(profile, Path) or len(profile.ops) < 2 or profile._modifies_contours():
-        raise ValueError("Expected an open profile without contour modifiers")
-    first, last = profile.ops[0].lastPosition(), profile.ops[-1].lastPosition()
-    if profile.reverse:
-        first, last = last, first
-    extent = last[1]
-    if abs(first[1]) > EPSILON or not np.isfinite(extent) or abs(extent) <= EPSILON:
-        raise ValueError("Profile must start at zero and have nonzero extent")
+    else:
+        if not isinstance(profile, Path) or len(profile.ops) < 2 or profile._modifies_contours():
+            raise ValueError("Expected an open profile without contour modifiers")
+        start, extent = profile.ops[0].lastPosition()[1], profile.ops[-1].lastPosition()[1]
+        if profile.reverse:
+            start, extent = extent, start
+    if abs(start) > EPSILON or not np.isfinite(extent) or abs(extent) <= EPSILON:
+        raise ValueError("Sweep must start at zero and have nonzero extent")
     if rotational and abs(extent) > 360 + EPSILON:
-        raise ValueError("Profile sweep cannot exceed one turn")
+        raise ValueError("Sweep cannot exceed one turn")
     if value is not None and not isinstance(value, _DefaultExtent):
         explicit = l.angle(value).degrees() if rotational else value
         if not np.isclose(explicit, extent, atol=EPSILON, rtol=0):
-            raise ValueError("Profile endpoint conflicts with explicit angle or height")
+            raise ValueError("Sweep endpoint conflicts with explicit angle or height")
     return float(extent)
 
 
@@ -2733,16 +2827,20 @@ def _matching_strip(a, start_a, b, start_b):
     return np.vstack((np.column_stack((i, ni, j)), np.column_stack((ni, nj, j))))
 
 
-def _profile_faces(rings, loop, reverse):
+def _profile_faces(rings, loop, reverse, boundaries=None):
     starts = np.cumsum([0] + [len(ring) for ring in rings[:-1]]).tolist()
     faces = []
     for i in range(len(rings) if loop else len(rings) - 1):
         j = (i + 1) % len(rings)
         args = rings[i], starts[i], rings[j], starts[j]
-        strip = _matching_strip(*args)
+        pairs = []
+        if boundaries is not None:
+            a, b = boundaries[i], boundaries[j]
+            pairs = [(a[key], b[key]) for key in a if key in b]
+        strip = None if pairs else _matching_strip(*args)
         if strip is None:
             try:
-                strip = _path_mesh.tesselate_between_paths(*args)
+                strip = _path_mesh.tesselate_between_paths(*args, boundaries=pairs)
             except AssertionError as error:
                 raise ValueError("Cannot connect adjacent profile outlines") from error
         if len(strip) != len(rings[i]) + len(rings[j]):
@@ -2769,9 +2867,8 @@ def _profile_mesh(shape, renderer, rotational):
     else:
         path_attrs = shape.get_path_attributes(renderer)
         segments = shape.slices if shape.twist else 1
-        scales = 1 + (samples[:, 1:2] / extent) * (np.asarray(shape.scale) - 1)
-        if segments < 1 or not np.isfinite(scales).all() or np.min(scales) <= 0:
-            raise ValueError("Profile requires positive slices and scale")
+        if segments < 1:
+            raise ValueError("Profile requires positive slices")
 
     path = shape.path
     original, ranges, _ = path.polygons_with_map_ops(path_attrs)
@@ -2787,7 +2884,6 @@ def _profile_mesh(shape, renderer, rotational):
     if loop:
         layers.pop()
     rings = []
-    side = None
     for distance, position in layers:
         if smooth:
             ring = smooth(distance)
@@ -2797,18 +2893,24 @@ def _profile_mesh(shape, renderer, rotational):
             if len(contours) != 1:
                 raise ValueError(f"Expected one outline after offset at {position}")
             ring = contours[0]
-        ring = _profile_ring(ring, position)
-        if rotational:
-            if side is None:
-                side = np.sign(ring[0, 0])
-            if np.min(side * ring[:, 0]) <= EPSILON:
-                raise ValueError("Profile layers must stay strictly on one side of the axis")
-        rings.append(ring)
+        rings.append(_profile_ring(ring, position))
+    return _layer_mesh(shape, rings, [p for _, p in layers], extent, rotational, loop)
 
+
+def _layer_mesh(shape, rings, positions, extent, rotational, loop, boundaries=None):
+    """Stitch in the local plane, then transform each ring by its physical position."""
+    if rotational:
+        side = np.sign(rings[0][0, 0])
+        if any(np.min(side * ring[:, 0]) <= EPSILON for ring in rings):
+            raise ValueError("Sweep layers must stay strictly on one side of the axis")
+    else:
+        scales = 1 + np.asarray(positions)[:, None] / extent * (np.asarray(shape.scale) - 1)
+        if not np.isfinite(scales).all() or np.min(scales) <= 0:
+            raise ValueError("Sweep requires positive scale")
     reverse = extent * side > 0 if rotational else extent < 0
-    faces = _profile_faces(rings, loop, reverse)
+    faces = _profile_faces(rings, loop, reverse, boundaries)
     points = []
-    for ring, (_, position) in zip(rings, layers):
+    for ring, position in zip(rings, positions):
         if rotational:
             a = np.deg2rad(position)
             x, y = ring.T
@@ -2891,6 +2993,69 @@ def _surface_axes(origin, du, dv, orientation):
 
 class ExtrudedShape(core.Shape):
 
+    def _has_layers(self):
+        return isinstance(self.path, PathFactory) or self.profile is not None
+
+    def _layer_geometry(self, renderer, rotational):
+        build = _factory_mesh if isinstance(self.path, PathFactory) else _profile_mesh
+        return build(self, renderer, rotational)
+
+    def _anchor_path(self, r=None):
+        if isinstance(self.path, PathFactory):
+            return _factory_layer(self.path, 0 if r is None else r)[1]
+        if r is not None:
+            raise ValueError("r requires a PathFactory")
+        return self.path
+
+    def _factory_r(self, r, position):
+        """Invert a unique physical position within the factory's sampled spans."""
+        if r is not None:
+            if position:
+                raise ValueError("Use r alone to select the factory layer")
+            return r
+        values = _factory_samples(self, core.EMPTY_ATTRS)
+        heights = [_factory_layer(self.path, u)[0] for u in values]
+        matches = []
+        for i, (a, b) in enumerate(zip(heights, heights[1:])):
+            if not min(a, b) <= position <= max(a, b):
+                continue
+            lo, hi = values[i:i + 2]
+            if a == b:
+                raise ValueError("Ambiguous factory position. Select a layer with r")
+            if position == a:
+                matches.append(lo)
+            elif position == b:
+                matches.append(hi)
+            else:
+                for _ in range(48):
+                    mid = (lo + hi) / 2
+                    if (_factory_layer(self.path, mid)[0] < position) == (a < b):
+                        lo = mid
+                    else:
+                        hi = mid
+                matches.append((lo + hi) / 2)
+        if not matches:
+            raise ValueError("Position outside factory sweep")
+        if len(set(matches)) != 1:
+            raise ValueError("Ambiguous factory position. Select a layer with r")
+        return matches[0]
+
+    def _factory_parameters(self, name, t, r, position, profile, apply_offset):
+        if profile is not None or not apply_offset:
+            raise ValueError("Factory anchors use the supplied layer geometry and r")
+        r = self._factory_r(r, position)
+        position, path = _factory_layer(self.path, r)
+        if isinstance(name, OpBase):
+            name = name.name
+        _surface_segment(path, (name, t))
+        point, tangent = path.at_node_t(name, t)
+        derivative = np.asarray(self.path.derivative(r, name, t), dtype=float)
+        if derivative.shape != (3,) or not np.isfinite(derivative).all():
+            raise ValueError("Factory derivative must supply finite dx/dr, dy/dr and dposition/dr")
+        attrs = core.EMPTY_ATTRS.with_fn(self.path_fn or self.fn or 10)
+        winding = np.sign(_area2(replace(path, reverse=False).points(attrs)))
+        return point, tangent, derivative[:2], position, derivative[2], winding
+
     def _offset_point(self, op, t, offset):
         # Operation tangents follow construction order, even for Path.reverse.
         attrs = core.EMPTY_ATTRS.with_fn(self.path_fn or self.fn or 10)
@@ -2925,10 +3090,10 @@ class ExtrudedShape(core.Shape):
         return point, tangent, normal * do, position, dp, winding
 
     def has_anchor(self, name):
-        return name in self.anchorscad.anchors or name in self.path.name_map
+        return name in self.anchorscad.anchors or name in self._anchor_path().name_map
     
     def anchor_names(self):
-        return tuple(self.anchorscad.anchors.keys()) + tuple(self.path.name_map.keys())
+        return tuple(self.anchorscad.anchors.keys()) + tuple(self._anchor_path().name_map.keys())
     
     def at(self, anchor_name, *args, **kwds):
         spec = self.anchorscad.get(anchor_name)
@@ -3310,7 +3475,7 @@ def _recessed_elbow_example():
 @datatree
 class LinearExtrude(ExtrudedShape):
     '''Generates a linear extrusion of a given Path.'''
-    path: Path=dtfield(doc='The path to extrude.')
+    path: Path | PathFactory=dtfield(doc='The outline or layer factory to extrude.')
     h: float=dtfield(_DefaultExtent(100), doc='The height of the extrusion.')
     twist: float=dtfield(0.0, doc='The twist of the extrusion in degrees.')
     slices: int=dtfield(4, doc='The number of slices to use for the extrusion if twist is applied.')
@@ -3335,7 +3500,7 @@ class LinearExtrude(ExtrudedShape):
     profile_fn: int=dtfield(None, doc='Sampling resolution for the profile.')
 
     def __post_init__(self):
-        self.h = _profile_extent(self.profile, self.h, False)
+        self.h = _sweep_extent(self.path, self.profile, self.h, False)
 
     _SCALE=2
     
@@ -3593,7 +3758,8 @@ class LinearExtrude(ExtrudedShape):
         }
 
     def render(self, renderer):
-        renderer.add_path(self.path)
+        if not isinstance(self.path, PathFactory):
+            renderer.add_path(self.path)
         if self.profile is not None:
             renderer.add_path(self.profile)
         if not self.cut_planes:
@@ -3614,14 +3780,14 @@ class LinearExtrude(ExtrudedShape):
             renderer.pop()
 
     def _render_body(self, renderer):
-        if self.profile is not None or self.use_polyhedrons or (self.use_polyhedrons is None and
+        if self._has_layers() or self.use_polyhedrons or (self.use_polyhedrons is None and
             renderer.get_current_attributes().use_polyhedrons):
             return self.render_as_polyhedron(renderer)
         return self.render_as_linear_extrude(renderer)
 
     def _extrusion_bbox_points(self, renderer) -> np.ndarray:
-        if self.profile is not None:
-            return _profile_mesh(self, renderer, rotational=False)[0]
+        if self._has_layers():
+            return self._layer_geometry(renderer, rotational=False)[0]
         polygons = self.path._contours(self.get_path_attributes(renderer))
         if self.twist and polygons:
             # Native extrusion may tessellate between our explicit layers.
@@ -3717,8 +3883,8 @@ class LinearExtrude(ExtrudedShape):
             for i in range(1, slices + 1))
 
     def render_as_polyhedron(self, renderer):
-        if self.profile is not None:
-            points, faces = _profile_mesh(self, renderer, rotational=False)
+        if self._has_layers():
+            points, faces = self._layer_geometry(renderer, rotational=False)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
             return renderer
         rings = self.path._contours(self.get_path_attributes(renderer))
@@ -3736,7 +3902,6 @@ class LinearExtrude(ExtrudedShape):
         """Differentiate both paths before constructing the local tangent frame."""
         if profile is not None:
             point, tangent, drift, h, dh, winding = self._surface_parameters(op, t, profile)
-            orientation = winding * self.h
         else:
             if self.profile is not None and apply_offset:
                 point, drift = self._profile_position(op, t, h)
@@ -3744,7 +3909,10 @@ class LinearExtrude(ExtrudedShape):
                 point = op.position(t, apply_offset=apply_offset)
                 drift = np.zeros(2)
             tangent = op.direction_normalized(np.clip(t, 0, 1))
-            dh, orientation = 1, 1
+            dh, winding = 1, np.sign(self.h)
+        return self._linear_frame(point, tangent, drift, h, dh, winding)
+
+    def _linear_frame(self, point, tangent, drift, h, dh, winding):
         r = h / self.h
         rate = -np.deg2rad(self.twist)
         c, s = np.cos(rate * r), np.sin(rate * r)
@@ -3757,7 +3925,7 @@ class LinearExtrude(ExtrudedShape):
         dv = scale * (rotation @ drift) + dh / self.h * (
             delta * xy + scale * rate * np.array([-xy[1], xy[0]]))
         return _surface_axes(np.r_[scale * xy, h], np.r_[du, 0], np.r_[dv, dh],
-                             orientation)
+                             winding * self.h)
 
     @core.anchor('Anchor to the path edge and surface.')
     def edge(self, 
@@ -3770,9 +3938,10 @@ class LinearExtrude(ExtrudedShape):
              align_twist:bool =False, 
              align_scale:bool =False, 
              apply_offset:bool =True,
-             *, profile: tuple[Any, float] | None = None) -> l.GMatrix:
+             *, profile: tuple[Any, float] | None = None, r: float | None = None) -> l.GMatrix:
         '''Anchors to the edge and surface of the linear extrusion.
         Args:
+            r: Factory layer parameter in [0, 1].
             profile: Select (profile segment name, t) for an outward surface frame
                 instead of specifying a sweep position.
             path_node_name: The path node name to attach to.
@@ -3789,6 +3958,8 @@ class LinearExtrude(ExtrudedShape):
                            applied to the position. This provides an easy way to align
                            the anchor to the base Path of the extrusion.
         '''
+        if r is not None and (rh is not None or ex_end or linear_compat):
+            raise ValueError("Use r alone to select the factory layer")
         if profile is not None and (h or rh is not None or ex_end or linear_compat or not apply_offset):
             raise ValueError("Use profile alone to select the sweep position")
         if linear_compat:
@@ -3797,6 +3968,11 @@ class LinearExtrude(ExtrudedShape):
             h = h + rh * self.h
         if ex_end:
             h = self.h - h
+        if isinstance(self.path, PathFactory):
+            return self._linear_frame(*self._factory_parameters(
+                path_node_name, t, r, h, profile, apply_offset))
+        if r is not None:
+            raise ValueError("r requires a PathFactory")
         if isinstance(path_node_name, OpBase):
             op = path_node_name
         else:
@@ -3869,6 +4045,8 @@ class LinearExtrude(ExtrudedShape):
                 align_twist:bool =False, 
                 align_scale:bool =False, 
                 apply_offset:bool =True) -> l.GMatrix:
+        if isinstance(self.path, PathFactory):
+            raise ValueError("Use a named factory segment instead of a path index")
         return self.edge(
             path_node_name=self.path.ops[path_op_index], 
             t=t, 
@@ -3889,6 +4067,8 @@ class LinearExtrude(ExtrudedShape):
         segment given by segment_name at the given t value.'''
 
         angle = l.angle(angle)
+        if isinstance(self.path, PathFactory):
+            raise ValueError("Factory layers support named edge and azimuth anchors")
         centre_2d = self.path.get_centre_of(segment_name)
         if centre_2d is None:
             raise UnknownOperationException(f'Segment has no "centre" property: {segment_name}')
@@ -3907,12 +4087,18 @@ class LinearExtrude(ExtrudedShape):
     @core.anchor('Azimuth to segment start.')
     def azimuth(self, segment_name, az_angle: Union[float, l.Angle]=0, t_index: int=0, 
                 t_end: bool=False, h=0, rh=None, align_twist=False, align_scale=False, 
-                t_range: Tuple[float, float]=(0.0, 1.0), apply_offset=True) -> l.GMatrix:
+                t_range: Tuple[float, float]=(0.0, 1.0), apply_offset=True,
+                *, r: float | None = None) -> l.GMatrix:
         '''Returns a transformation to the point on the given curve segment (cubic, quadratic, 
         or arc) where the normal forms the specified azimuth from the start of the given t_range.
         This allows anchors to be located by angle along the curve segment.'''
         
-        azimuth_t = self.path.azimuth_t(segment_name, az_angle, t_end, t_range)
+        if isinstance(self.path, PathFactory):
+            if r is not None and rh is not None:
+                raise ValueError("Use r alone to select the factory layer")
+            r = self._factory_r(r, h + (rh or 0) * self.h)
+            h, rh = 0, None
+        azimuth_t = self._anchor_path(r).azimuth_t(segment_name, az_angle, t_end, t_range)
 
         if not azimuth_t or len(azimuth_t) < t_index + 1:
             params_str = f'az_angle={az_angle} t_index={t_index} t_end={t_end} t_range={t_range}'
@@ -3925,14 +4111,14 @@ class LinearExtrude(ExtrudedShape):
             
         t = azimuth_t[t_index]
         return self.edge(segment_name, t, h, rh, align_twist=align_twist,
-                         align_scale=align_scale, apply_offset=apply_offset)
+                         align_scale=align_scale, apply_offset=apply_offset, r=r)
         
 
 @core.shape
 @datatree
 class RotateExtrude(ExtrudedShape):
     '''Generates a circular/arc extrusion of a given Path.'''
-    path: Path=core.dtfield(doc='The path to extrude.')
+    path: Path | PathFactory=core.dtfield(doc='The outline or layer factory to extrude.')
     angle: l.Angle | float=core.dtfield(_DefaultExtent(360), doc='The sweep angle to extrude.')
     convexity: int=core.dtfield(10, doc='Openscad convexity parameter.')
     path_fn: int=None
@@ -3946,7 +4132,7 @@ class RotateExtrude(ExtrudedShape):
     profile_fn: int=dtfield(None, doc='Sampling resolution for the profile.')
 
     def __post_init__(self):
-        self.angle = _profile_extent(self.profile, self.angle, True)
+        self.angle = _sweep_extent(self.path, self.profile, self.angle, True)
 
     _SCALE=1.0
     
@@ -4165,10 +4351,11 @@ class RotateExtrude(ExtrudedShape):
         return meta_data
     
     def render(self, renderer):
-        renderer.add_path(self.path)
+        if not isinstance(self.path, PathFactory):
+            renderer.add_path(self.path)
         if self.profile is not None:
             renderer.add_path(self.profile)
-        if self.profile is not None or self.use_polyhedrons or (self.use_polyhedrons is None and
+        if self._has_layers() or self.use_polyhedrons or (self.use_polyhedrons is None and
             renderer.get_current_attributes().use_polyhedrons):
             return self.render_as_polyhedron(renderer)
         else:
@@ -4213,8 +4400,8 @@ class RotateExtrude(ExtrudedShape):
             for i in range(1, segments + 1))
         
     def render_as_polyhedron(self, renderer):
-        if self.profile is not None:
-            points, faces = _profile_mesh(self, renderer, rotational=True)
+        if self._has_layers():
+            points, faces = self._layer_geometry(renderer, rotational=True)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
             return renderer
         rings = self.path._contours(self.select_path_attrs(renderer))
@@ -4247,8 +4434,7 @@ class RotateExtrude(ExtrudedShape):
         circle_angle = np.arctan2(twist_vector.y, twist_vector.x)
         return eliplse_angle - circle_angle
 
-    def _surface_frame(self, op, t, profile):
-        point, tangent, drift, angle, da, winding = self._surface_parameters(op, t, profile)
+    def _rotated_frame(self, point, tangent, drift, angle, da, winding):
         radians = np.deg2rad(angle)
         c, s = np.cos(radians), np.sin(radians)
         radial = np.array([c, s, 0])
@@ -4266,9 +4452,10 @@ class RotateExtrude(ExtrudedShape):
              ex_end: bool=False,
              linear_compat: bool=False,
              apply_offset: bool=True,
-             *, profile: tuple[Any, float] | None = None) -> l.GMatrix:
+             *, profile: tuple[Any, float] | None = None, r: float | None = None) -> l.GMatrix:
         '''Anchors to the edge projected to the surface of the rotated extrusion.
         Args:
+            r: Factory layer parameter in [0, 1].
             profile: Select (profile segment name, t) for an outward surface frame
                 instead of specifying a sweep position.
             path_node_name: The path node name to attach to.
@@ -4281,6 +4468,14 @@ class RotateExtrude(ExtrudedShape):
                     the anchor to the base Path of the extrusion.
         '''
         angle: l.Angle = l.angle(angle)
+        if isinstance(self.path, PathFactory):
+            if (r is not None and ex_end) or linear_compat:
+                raise ValueError("Use r alone to select the factory layer")
+            position = self.angle - angle.degrees() if ex_end else angle.degrees()
+            return self._rotated_frame(*self._factory_parameters(
+                path_node_name, t, r, position, profile, apply_offset))
+        if r is not None:
+            raise ValueError("r requires a PathFactory")
         op: OpBase | None = None
         if isinstance(path_node_name, OpBase):
             op = path_node_name
@@ -4291,7 +4486,7 @@ class RotateExtrude(ExtrudedShape):
         if profile is not None:
             if angle.degrees() or ex_end or linear_compat or not apply_offset:
                 raise ValueError("Use profile alone to select the sweep position")
-            return self._surface_frame(op, t, profile)
+            return self._rotated_frame(*self._surface_parameters(op, t, profile))
         normal = op.normal2d(t)
         pos = op.position(t, apply_offset=apply_offset)
         if ex_end:
@@ -4334,6 +4529,8 @@ class RotateExtrude(ExtrudedShape):
                     applied to the position. This provides an easy way to align
                     the anchor to the base Path of the extrusion.
         '''
+        if isinstance(self.path, PathFactory):
+            raise ValueError("Use a named factory segment instead of a path index")
         return self.edge(
             path_node_name=self.path.ops[path_op_index],
             t=t, 
@@ -4351,6 +4548,8 @@ class RotateExtrude(ExtrudedShape):
         '''Returns a transformation to the centre of the given segment (arc) with the
         direction aligned to the coordinate system.'''
 
+        if isinstance(self.path, PathFactory):
+            raise ValueError("Factory layers support named edge and azimuth anchors")
         centre_2d = self.path.get_centre_of(segment_name)
         if centre_2d is None:
             raise UnknownOperationException(f'Segment has no "centre" property: {segment_name}')
@@ -4368,13 +4567,16 @@ class RotateExtrude(ExtrudedShape):
     @core.anchor('Azimuth to segment start.')
     def azimuth(self, segment_name, az_angle: Union[float, l.Angle]=0,  t_index: int=0,
                 t_end: bool=False, angle: float | l.Angle=0, 
-                t_range: Tuple[float, float]=(0.0, 1.0), apply_offset=True) -> l.GMatrix:
+                t_range: Tuple[float, float]=(0.0, 1.0), apply_offset=True,
+                *, r: float | None = None) -> l.GMatrix:
         '''Returns a transformation to the point on the given curve segment (cubic, quadratic, 
         or arc) where the normal forms the specified azimuth from the start of the given t_range.
         This allows anchors to be located by angle along the curve segment.'''
         
-        azimuth_t = self.path.azimuth_t(
-            segment_name, az_angle, t_end, t_range)
+        if isinstance(self.path, PathFactory):
+            r = self._factory_r(r, l.angle(angle).degrees())
+            angle = 0
+        azimuth_t = self._anchor_path(r).azimuth_t(segment_name, az_angle, t_end, t_range)
 
         if not azimuth_t or len(azimuth_t) < t_index + 1:
             params_str = f'az_angle={az_angle} t_index={t_index} t_end={t_end} t_range={t_range}'
@@ -4386,7 +4588,7 @@ class RotateExtrude(ExtrudedShape):
                 f'Azimuth not possible for segment "{segment_name}" with {params_str}')
             
         t = azimuth_t[t_index]
-        return self.edge(segment_name, t, angle, apply_offset=apply_offset)
+        return self.edge(segment_name, t, angle, apply_offset=apply_offset, r=r)
         
 
 # Uncomment the line below to default to writing OpenSCAD files

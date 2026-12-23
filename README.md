@@ -185,6 +185,68 @@ See [two complete examples](docs/profiled_extrusions.py) for a box with
 11 mm fillets and a 24-rib torus with major radius 36 mm and tube radius
 `10 + sin(24 * theta)` mm, where `theta` is in radians.
 
+### Supplying a different outline at each layer
+
+Pass a subclass instance of `ad.PathFactory` in the usual `path` slot of
+either extrusion. A factory owns the layer geometry and cannot be combined
+with `profile=`. See [the complete ribbed tube factory](docs/path_factory.py).
+
+```python
+part = ad.LinearExtrude(RibbedTube(80), twist=90, scale=(1.2, 0.8), slices=120)
+torus = ad.RotateExtrude(RibbedTube(360, ribs=24), path_fn=32)
+
+frame = part.at("top", 0.5, r=0.37)
+same_frame = part.at("edge", "top", 0.5, r=0.37)
+shoulder = torus.at("azimuth", "top", az_angle=45, r=0.37)
+```
+
+Implement all three methods.
+
+- `samples(attrs, *, twist=0, scale=(1, 1), slices=1)` yields the exact
+  parameters to render, strictly increasing from 0 through 1. Include corners,
+  ledges and turning points. The factory decides how many steps a twist needs.
+  Keep each angular step below 180°. Core never adds intermediate layers.
+- `layer(r)` returns `(position, path)` at any parameter in that interval.
+  Position starts at zero and ends at the height in mm or sweep angle in
+  degrees. It can repeat or reverse. The path describes one local outline.
+  Keep segment names consistent across layers. For a full turn, return the same
+  sampled outline at both endpoints. Core connects the last distinct ring back
+  to the first with the same stitcher used for offset profiles.
+- `derivative(r, name, t)` returns `(dx/dr, dy/dr, dposition/dr)` at fixed
+  segment name and parameter `t`, before twist, XY scaling or revolution.
+  For a constant square swept linearly to height `H`, return `(0, 0, H)`.
+  The outline provides the other tangent. Core applies the transforms to both.
+
+Layer evaluation should be repeatable. Core queries the endpoints to determine
+extent, and anchors can evaluate between rendered layers. Prefer `r=` for
+undercuts. Height and angle lookups assume position is monotonic within each
+sample interval and reject ambiguous matches. Factory anchors use named
+segments and azimuth. Segment indices and arc-centre anchors are unsupported.
+
+#### Keeping creases connected across layers
+
+A factory can optionally name vertices that must connect between adjacent
+layers. The [ribbed spiral example](docs/spiral_factory.py) marks both ends
+of the tube arc where it meets the raised bead.
+
+```python
+def boundaries(self, r):
+    return {"left": ("tube", 0), "right": ("tube", 1)}
+```
+
+Each key identifies a feature. Its `(segment, t)` must locate a vertex
+retained after outline cleanup. Use distinct vertices in matching cyclic
+order. The stitcher connects keys shared by both layers and restricts
+nearest-point matching to the spans between those connections. When a
+feature disappears, omit its key. With no common keys the usual stitching
+applies. A full turn needs the same features at the same locations at
+both endpoints.
+
+The example winds the spiral 24 times over 12 ribs. The tube radius
+varies from 45 to 55 mm, scaling its arc
+resolution from 65 to 79 edges. The bead keeps 33 edges. Its section
+approximates a round bead using the local tube radius at each slice.
+
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the
 
