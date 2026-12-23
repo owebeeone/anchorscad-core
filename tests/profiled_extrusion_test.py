@@ -279,3 +279,20 @@ def test_profile_keyword_requires_a_unique_selector(kind):
     for selector in ['step', ('step', 1.1), ('missing', .5)]:
         with pytest.raises(ValueError):
             part.at('front', .5, profile=selector)
+
+
+
+@pytest.mark.parametrize("radius", [0, 3])
+def test_box_profile_preserves_height_and_cage(radius):
+    from anchorscad_models.basic.box_side_bevels import BoxSideBevels
+
+    size = (30, 20, 10)
+    bevel = profile([(-1, 0), (0, 1), (0, 8), (-2, 10)])
+    plain = BoxSideBevels(size, bevel_radius=radius, fn=24)
+    box = BoxSideBevels(size, bevel_radius=radius, fn=24, profile=bevel)
+    for face in range(6):
+        np.testing.assert_allclose(box.at("face_centre", face).A, plain.at("face_centre", face).A)
+    solid = solid_for(box)
+    assert solid.bounding_box() == pytest.approx((-15, -10, -5, 15, 10, 5))
+    assert solid.slice(-4.75).bounds() == pytest.approx((-14.25, -9.25, 14.25, 9.25))
+    assert solid.slice(4.75).bounds() == pytest.approx((-13.25, -8.25, 13.25, 8.25))

@@ -1,7 +1,6 @@
 '''
 
-Provides a box shape with bevels on 4 sides. The top and bottom edges
-are not beveled.
+Provides a box shape with bevels on 4 sides. An optional offset profile shapes the top and bottom edges.
 
 Created on 25 Jan 2021
 @author: gianni
@@ -21,7 +20,8 @@ EPSILON = 1.e-10
 @ad.datatree
 class BoxSideBevels(ad.CompositeShape):
     '''
-    Creates a box with bevels on 4 size (flat top and bottom) using extrusion.
+    Extrude a rounded rectangle. The optional (offset, height) profile
+    ends at size[2]. Box anchors stay on the nominal, unmodified cage.
     '''
     size: tuple=(30., 20., 10.)
     bevel_radius: float=2.0
@@ -30,6 +30,7 @@ class BoxSideBevels(ad.CompositeShape):
     fn: int=None
     fa: float=None
     fs: float=None
+    profile: ad.Path=None
 
     EXAMPLE_SHAPE_ARGS=ad.args([100., 80., 40.], bevel_radius=8, fn=20)
     EXAMPLE_ANCHORS=tuple(
@@ -58,12 +59,15 @@ class BoxSideBevels(ad.CompositeShape):
         
         
         r = self.bevel_radius
-        if r <= EPSILON:
+        if r <= EPSILON and self.profile is None:
             maker.add_at(shape.solid('hull').at('centre'), 'centre')
+            return maker
+        sx, sy, sz = self.size
+        if r <= EPSILON:
+            path = (ad.PathBuilder().move((0, 0))
+                    .line((sx, 0), 'face_0').line((sx, sy), 'face_5')
+                    .line((0, sy), 'face_3').line((0, 0), 'face_2').build())
         else: 
-            sx = self.size[0]
-            sy = self.size[1]
-            sz = self.size[2]
             metadata = ad.ModelAttributes(fn=self.fn, fa=self.fa, fs=self.fs)
             path = (ad.PathBuilder()
                     .move([r, 0])
@@ -77,9 +81,11 @@ class BoxSideBevels(ad.CompositeShape):
                     .arc_tangent_point([r, 0], name=self.EDGE[3], metadata=metadata)
                     .build())
             
-            maker.add_at(
-                e.LinearExtrude(path, h=sz).solid('hull').at('face_0', 0.5, 0),
-                'face_edge', 0, 0)
+        # An inset first layer must not move the box relative to its cage.
+        extrusion = e.LinearExtrude(path, h=sz, profile=self.profile)
+        maker.add_at(
+            extrusion.solid('hull').at('face_0', 0.5, 0, apply_offset=False),
+            'face_edge', 0, 0)
         return maker
 
 
