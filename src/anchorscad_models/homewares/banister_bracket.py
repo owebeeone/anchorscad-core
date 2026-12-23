@@ -11,7 +11,6 @@ from anchorscad_models.screws.CountersunkScrew import CountersunkScrew
 from anchorscad_models.basic.regular_prism import RegularPrism
 from anchorscad_models.basic.box_side_bevels import BoxSideBevels
 
-
 @ad.datatree
 class BanisterBracketPath:
     '''The 2D Path for the banister bracket.'''
@@ -173,6 +172,7 @@ class BanisterBracket(ad.CompositeShape):
     split_depth: float = ad.dtfield(20, doc='Depth of the split.')
     
     epsilon: float = ad.dtfield(0.01, doc='Epsilon value for the bracket.')
+    use_polyhedrons: bool = ad.dtfield(False, doc='Use polyhedrons for the extrusion.')
     
     EXAMPLE_SHAPE_ARGS=ad.args(fn=32)
     
@@ -236,7 +236,7 @@ class BanisterBracket(ad.CompositeShape):
         return maker
     
 @ad.datatree
-class HookSpacerPathBiulder:
+class HookSpacerPathBuilder:
     w: float = ad.dtfield(33.3, doc='Width of the spacer.')
     d: float = ad.dtfield(77.5, doc='Height of the spacer.')
     
@@ -264,7 +264,7 @@ class HookSpacerPathBiulder:
 @ad.shape
 @ad.datatree
 class HookSpacer(ad.CompositeShape):
-    path_node: ad.Node[HookSpacerPathBiulder] = ad.ShapeNode(HookSpacerPathBiulder)
+    path_node: ad.Node[HookSpacerPathBuilder] = ad.ShapeNode(HookSpacerPathBuilder)
     path: ad.Path = ad.dtfield(self_default=lambda s: s.path_node().build())
     h: float = ad.dtfield(30, doc='Height of the spacer.')
     extrude_node: ad.ShapeNode[ad.LinearExtrude]
@@ -292,6 +292,16 @@ class HookSpacer(ad.CompositeShape):
     epsilon: float = ad.dtfield(0.01, doc='Epsilon value for the bracket.')
     
     EXAMPLE_SHAPE_ARGS=ad.args(fn=64)
+    EXAMPLES_EXTENDED={
+        'angled': ad.ExampleParams(
+            shape_args=ad.args(
+                fn=64, 
+                cut_planes=(ad.surface_args('upper_left', 0, post=ad.rotX(-10)),),
+                cut_planes_debug=True,
+            ),
+            anchors=(ad.surface_args('upper_left', 0, post=ad.rotX(-10)),),
+        ),
+    }
     
     def build(self) -> ad.Maker:
         shape = self.extrude_node()
