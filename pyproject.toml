@@ -58,3 +58,6 @@ packages = [
     "src/anchorscad",
     "src/anchorscad_models",
 ]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/post.md", "/tmp.stl"]

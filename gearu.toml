@@ -14,3 +14,4 @@ checks = [
   ["uv", "build", "--out-dir", "dist"],
   ["uv", "run", "--no-project", "--python", "3.12", "python", "tools/check_release.py", "3.10", "3.12", "3.15"],
 ]
+github_notes = "AnchorSCAD Core {tag} adds offset profiles, named anchors and factory-driven extrusions with crease-aware stitching. BoxSideBevels accepts a profile while preserving the nominal box height and anchors."
