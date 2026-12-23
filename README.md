@@ -118,6 +118,73 @@ The `anchorscad` package includes several template files to use as starting poin
 
 When using a template, you should specialize the class name, docstring, fields, and the implementation of the `build()` function for the shape being coded. It makes sense to keep related shapes within the same Python module.
 
+## Extruding with an offset profile
+
+Pass an open `Path` as `profile` to vary the outline along a sweep. Each point
+gives the signed offset from the original outline and the height in mm for
+`LinearExtrude`, or the angle in degrees for `RotateExtrude`. Positive offsets
+expand the outline. A profile can start with a nonzero offset.
+
+```python
+import anchorscad as ad
+
+outline = (ad.PathBuilder().move((10, 0)).line((20, 0))
+           .line((20, 8)).line((10, 8)).build())
+bevel = ad.PathBuilder().move((-1, 0)).line((0, 1)).line((0, 8)).build()
+part = ad.LinearExtrude(outline, profile=bevel)  # 8 mm high
+sweep = ad.PathBuilder().move((0, 0)).line((-1, -90)).build()
+elbow = ad.RotateExtrude(outline, profile=sweep, fn=96)
+```
+
+Start at height or angle zero. Profiles follow drawing order and can include
+horizontal ledges and reverse steps for undercuts. The final coordinate
+supplies `h` or `angle`. An explicit extent must agree with it. Avoid retracing
+segments or creating self-intersecting surfaces.
+A full turn requires matching end offsets. Sweeps beyond one turn, profiles
+with contour modifiers, multiple outlines, holes, collapsed layers and contact
+with the rotation axis are unsupported. The outline can close implicitly.
+Profiled sweeps always use a polyhedron.
+
+Profile sampling uses the renderer's attributes, then `fn`, then `profile_fn`.
+Individual path operations retain their own sampling settings. Use `path_fn`
+for the outline. Twist `slices` and angular resolution add samples between
+profile points. Increase resolution for fast changes to avoid intersecting
+side faces.
+
+### Anchoring to two named segments
+
+Pass `profile=(segment, t)` to a named outline anchor or to `edge`. These points
+share a height and sit on different sides of the same circular groove.
+
+```python
+maker, part = ad.LinearExtrude.example("twisted_groove")
+a = part.at("front", 0.5, profile=("groove", 0.1))
+b = part.at("front", 0.5, profile=("groove", 0.3))
+
+elbow_maker, elbow = ad.RotateExtrude.example("recessed_elbow")
+shoulder = elbow.at("crown", 0.2, profile=("entry", 0.5))
+```
+
+Both named examples include standard AnchorSCAD coordinate frames. The
+linear example cuts through a 90° twist to expose the groove. The elbow
+sweeps clockwise and shows the shoulders of a recess. If the desktop hides
+non-printable parts, show the `anchor` region.
+
+The frame's X axis follows the outline segment and Z points out of the
+surface. Each parameter ranges from 0 to 1. At a corner, select the segment
+whose tangent you want. These anchors use the continuous paths, so a coarse
+mesh can differ slightly. Choose surviving edges away from trimmed corners.
+
+`edge` still accepts a height or angle when it selects one point on the
+sampled profile. A ledge or multiple offsets at the same position raises
+`ValueError`. Use `profile=(segment, t)` to select the branch, or `apply_offset=False`
+for the underlying outline. Set `profile_fn` or `fn` explicitly when matching
+edge anchors to sampled curves because anchors have no renderer context.
+
+See [two complete examples](docs/profiled_extrusions.py) for a box with
+11 mm fillets and a 24-rib torus with major radius 36 mm and tube radius
+`10 + sin(24 * theta)` mm, where `theta` is in radians.
+
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the
 
