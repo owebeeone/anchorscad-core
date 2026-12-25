@@ -33,10 +33,25 @@ def overlap(a, b):
 
 def test_board_matches_datasheet():
     outline = PicoBoard()
-    assert board().bounding_box() == pytest.approx((-25.5, -10.5, -1, 26.8, 10.5, 2.8))
+    assert board().bounding_box() == pytest.approx((-25.5, -10.5, -1, 26.8, 10.5, 2.8), abs=0.04)
     holes = [outline.at(('mount_hole', i), 'base').get_translation() for i in range(4)]
     assert sorted((h.x, h.y) for h in holes) == [
         pytest.approx(p) for p in ((-23.5, -5.7), (-23.5, 5.7), (23.5, -5.7), (23.5, 5.7))]
+
+
+def test_board_has_its_pin_holes():
+    outline = PicoBoard()
+    pins = {n: outline.at(('pin', n), 'base').get_translation() for n in range(1, 44)}
+    assert {n: (pins[n].x, pins[n].y) for n in (1, 20, 21, 40, 41, 42, 43)} == {
+        1: pytest.approx((24.13, 8.89)), 20: pytest.approx((-24.13, 8.89)),
+        21: pytest.approx((-24.13, -8.89)), 40: pytest.approx((24.13, -8.89)),
+        41: pytest.approx((-23.9, 2.54)), 42: pytest.approx((-23.9, 0)),
+        43: pytest.approx((-23.9, -2.54))}
+    # A header pin goes through every hole, and through nothing else.
+    pin = Manifold.cylinder(6, 0.45, center=True)
+    for p in pins.values():
+        assert overlap(pin.translate((p.x, p.y, 0)), board()) == pytest.approx(0, abs=1e-6)
+        assert overlap(pin.translate((p.x + 1.27, p.y, 0)), board()) > 0.1
 
 
 def test_board_sits_in_base_and_clips_hold_it():

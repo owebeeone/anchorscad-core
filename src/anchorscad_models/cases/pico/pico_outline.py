@@ -2,8 +2,8 @@
 The Raspberry Pi Pico board, for designing things that fit around it.
 
 Dimensions are from Figure 3 of the Pico (Rev3), Pico 2 and Pico 2 W
-datasheets, which agree on everything modelled here. The BOOTSEL position is
-scaled from the same drawings. Component heights are not in the datasheets and
+datasheets, which agree on everything modelled here. The components are those of
+the Pico (Rev3), with positions scaled from the same drawing. Component heights are not in the datasheets and
 are nominal.
 
 The board lies along X with the USB connector at +X. The origin is the centre
@@ -23,7 +23,8 @@ PICO_USB = ot.ShapeFactory(
     [0, USB_OVERHANG, 0],
     ot.BOX_ANCHOR,
     ot.OBOX_ANCHOR,
-    ot.no_op)
+    ot.no_op,
+    'silver')
 
 # The socket with 0.4mm of clearance so that a lid can slide down over it, and
 # an 'outer' recess for the body of the plug.
@@ -39,7 +40,8 @@ PICO_BOOTSEL = ot.ShapeFactory(
     [0, 0, 0],
     ad.args('face_centre', 1),
     ot.IBOX_ANCHOR,
-    ot.no_op)
+    ot.no_op,
+    'white')
 
 
 @ad.shape
@@ -77,12 +79,82 @@ class PicoOutline(ot.BaseOutline):
 class PicoBoard(PicoOutline):
     '''
     The board at its real size, to show in a case or check the fit.
+
+    The holes for header pins are named ('pin', 1) to ('pin', 40), numbered as in
+    the datasheet. ('pin', 41) to ('pin', 43) are SWCLK, GND and SWDIO.
     '''
+    pin_pitch: float=ad.dtfield(2.54, 'Distance between pins (mm)')
+    pin_r: float=ad.dtfield(0.5, 'Radius of the pin holes (mm)')
+    pin_inset: float=ad.dtfield(1.61, 'Board edge to the centre of the pin holes (mm)')
+    debug_inset: float=ad.dtfield(1.6, 'Board edge to the debug pin holes (mm)')
+    pad_width: float=ad.dtfield(1.6, 'Width of the pads (mm)')
+    pad_height: float=ad.dtfield(0.03, 'How far the pads stand off the board (mm)')
+    pin_fn: int=ad.dtfield(24, 'Number of facets in the pin holes')
+
+    # The ground pads have square ends.
+    GROUND_PINS=(3, 8, 13, 18, 23, 28, 33, 38, 42)
+
+    # Name, centre, size and colour.
+    COMPONENTS=(
+        ('rp2040', (-0.5, 0), (7, 7, 0.9), 'dimgray'),
+        ('flash', (6.4, 3.8), (3, 2.1, 0.6), 'dimgray'),
+        ('crystal', (-9.05, 2.3), (2.4, 3.2, 0.8), 'silver'),
+        ('regulator', (14.6, -2.9), (2.5, 2.5, 0.9), 'dimgray'),
+        ('inductor', (14.6, -6), (2.5, 2, 1), 'dimgray'),
+        ('diode', (18.9, -6), (2.9, 2, 1), 'dimgray'),
+        ('input_capacitor', (17.1, -2.9), (1.2, 2, 1), 'tan'),
+        ('output_capacitor', (12.1, -2.9), (1.2, 2, 1), 'tan'),
+        ('led', (20.75, 5.7), (0.8, 1.6, 0.6), 'white'),
+    )
+
     USB_ACCESS=ot.OutlineLayout(ad.surface_args('face_corner', 4, 1), (
         ('usb', PICO_USB, ad.tranX(21 / 2)),
         ))
 
     ALL_ACCESS_ITEMS=(USB_ACCESS, PicoOutline.TOP_ACCESS)
+
+    def build(self) -> ad.Maker:
+        maker = super().build()
+        for name, (x, y), size, colour in self.COMPONENTS:
+            maker.add_at(
+                ad.Box(size).solid(name).colour(colour).at('face_centre', 'base', post=ad.ROTX_180),
+                post=ad.translate((x, y, 0)))
+        for number in range(1, 44):
+            self.add_pin(maker, number)
+        return maker
+
+    def pin_at(self, number) -> ad.GMatrix:
+        '''The centre of a pin hole on top of the board, +Y towards the board's edge.'''
+        x, y, _ = self.board_size
+        if number > 40:
+            return ad.translate(
+                (self.debug_inset - x / 2, (42 - number) * self.pin_pitch, 0)) * ad.ROTZ_90
+        # Pins 1 to 20 run away from the USB socket and 21 to 40 run back to it.
+        along = (10.5 - number if number <= 20 else number - 30.5) * self.pin_pitch
+        side = 1 if number <= 20 else -1
+        return ad.translate((along, side * (y / 2 - self.pin_inset), 0)) * (
+            ad.IDENTITY if number <= 20 else ad.ROTZ_180)
+
+    def add_pin(self, maker, number):
+        '''A plated hole, with a half hole at the edge of the board and a pad joining them.'''
+        inset = self.debug_inset if number > 40 else self.pin_inset
+        round_end = number not in self.GROUND_PINS
+        inner = 0 if round_end else self.pad_width / 2
+        thickness = self.board_size[2]
+        height = thickness + 2 * self.pad_height
+        centre = self.pin_at(number) * ad.tranZ(-thickness / 2)
+
+        pad = ad.Box((self.pad_width, inset + inner, height))
+        maker.add_at(pad.solid(('pad', number)).colour('gold').at('centre'),
+                     post=centre * ad.tranY((inset - inner) / 2))
+        if round_end:
+            end = ad.Cylinder(r=self.pad_width / 2, h=height, fn=self.pin_fn)
+            maker.add_at(end.solid(('pad_end', number)).colour('gold').at('centre'), post=centre)
+
+        hole = ad.Cylinder(r=self.pin_r, h=height + 1, fn=self.pin_fn)
+        maker.add_at(hole.hole(('pin', number)).at('centre'), post=centre)
+        maker.add_at(hole.hole(('castellation', number)).at('centre'),
+                     post=centre * ad.tranY(inset))
 
 
 MAIN_DEFAULT=ad.ModuleDefault(all=True)

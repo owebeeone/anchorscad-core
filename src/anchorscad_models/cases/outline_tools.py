@@ -58,6 +58,7 @@ class ShapeFactory:
     anchor1: tuple
     anchor2: tuple
     expander: tuple
+    colour: tuple=(0, 1, 0.5)
     
     def create(self, extra_params: dict):
         params = (dict(((k, v) 
@@ -260,7 +261,7 @@ class BaseOutline(ad.CompositeShape):
             for name, model, xform in outline_layout.accessor_specs:
                 shape = model.create(params)
                 maker.add_at(
-                    shape.solid(name).colour([0, 1, 0.5]).at(
+                    shape.solid(name).colour(model.colour).at(
                         args=model.anchor1, post=translate(model.offset)),
                     args=outline_layout.main_anchor.args, post=xform * ROTY_180
                     )
