@@ -7,6 +7,8 @@ the arm. The 'seam' anchor is on the inner face of the wall at the height where
 the two parts meet.
 '''
 
+import math
+
 import anchorscad as ad
 
 
@@ -44,9 +46,10 @@ class CantileverSnapArm(SeamAnchor, ad.CompositeShape):
     thickness: float=ad.dtfield(1.0, 'Thickness of the arm (mm)')
     engagement: float=ad.dtfield(0.5, 'How far the hook reaches into the wall (mm)')
     fit: float=ad.dtfield(0.2, 'Gap between the arm and the wall (mm)')
-    catch_depth: float=ad.dtfield(2.5, 'Seam to the catching face of the hook (mm)')
-    catch_slope: float=ad.dtfield(
-        0.25, 'Drop across the catching face, takes up play and eases release (mm)')
+    catch_depth: float=ad.dtfield(
+        2.5, 'Seam to where the catching face of the hook crosses the wall (mm)')
+    catch_angle: float=ad.dtfield(
+        60, 'Hook catch slope from vertical (degrees)')
     hook_height: float=ad.dtfield(2.2, 'Height of the hook including lead-in (mm)')
     roof_height: float=ad.dtfield(6, 'Seam to the underside of the lid roof (mm)')
     max_length: float=ad.dtfield(12, 'Limit on the length of arm that bends (mm)')
@@ -74,16 +77,21 @@ class CantileverSnapArm(SeamAnchor, ad.CompositeShape):
     def arm_path(self) -> ad.Path:
         outer = -self.fit
         inner = outer - self.thickness
-        catch = -self.catch_depth
-        tip = catch - self.hook_height
+        slope = math.tan(math.radians(self.catch_angle))
+        catch = self.fit / slope - self.catch_depth
+        hook = -self.engagement / slope - self.catch_depth
+        tip = -self.catch_depth - self.hook_height
         root = self.root_height
         top = self.roof_height + self.epsilon
         r = self.root_radius
+        lead_in = hook - 0.1
+        # Keep a flat tip even when the lead-in would reach the inner face.
+        nose = max(inner + self.thickness / 3, self.engagement - (lead_in - tip) * slope)
         return (ad.PathBuilder()
             .move((inner, tip))
-            .line((outer - self.thickness / 3, tip), 'tip')
-            .line((self.engagement, catch - self.catch_slope - 0.4), 'lead_in')
-            .line((self.engagement, catch - self.catch_slope), 'hook')
+            .line((nose, tip), 'tip')
+            .line((self.engagement, lead_in), 'lead_in')
+            .line((self.engagement, hook), 'hook')
             .line((outer, catch), 'catch')
             .line((outer, root), 'outer')
             .line((self.epsilon, root), 'root')
@@ -158,13 +166,15 @@ class BoardClip(ad.CompositeShape):
     '''
     width: float=ad.dtfield(6, 'Width of the clip (mm)')
     thickness: float=ad.dtfield(0.9, 'Thickness of the arm (mm)')
-    overlap: float=ad.dtfield(0.4, 'How far the hook reaches over the board (mm)')
+    overlap: float=ad.dtfield(0.25, 'How far the hook reaches over the board (mm)')
+    catch_angle: float=ad.dtfield(
+        60, 'Slope under the hook from vertical (degrees)')
     fit: float=ad.dtfield(0.1, 'Gap between the board edge and the arm (mm)')
-    play: float=ad.dtfield(0.05, 'Gap between the board and the hook (mm)')
+    play: float=ad.dtfield(0.05, 'Gap between the edge of the board and the hook (mm)')
     floor_depth: float=ad.dtfield(5, 'Top of the board to the floor (mm)')
     slot_depth: float=ad.dtfield(1.0, 'How far the slots go into the floor (mm)')
     slot_width: float=ad.dtfield(0.9, 'Width of the slot at each side of the arm (mm)')
-    hook_height: float=ad.dtfield(1.6, 'Height of the hook (mm)')
+    hook_height: float=ad.dtfield(1.8, 'Height of the hook (mm)')
     epsilon: float=ad.dtfield(0.01, 'Overlap between joined shapes (mm)')
 
     length: float=ad.dtfield(
@@ -183,14 +193,18 @@ class BoardClip(ad.CompositeShape):
         inner = self.fit
         outer = inner + self.thickness
         foot = -self.length - self.epsilon
+        # The slope passes just above the edge of the board.
+        slope = math.tan(math.radians(self.catch_angle))
+        catch = self.play - inner / slope
+        tip = self.play + self.overlap / slope
         return (ad.PathBuilder()
             .move((inner, foot))
             .line((outer, foot), 'foot')
             .line((outer, self.play + self.hook_height), 'outer')
             .line((inner + self.thickness / 3, self.play + self.hook_height), 'top')
-            .line((-self.overlap, self.play + 0.4), 'lead_in')
-            .line((-self.overlap, self.play), 'hook')
-            .line((inner, self.play), 'catch')
+            .line((-self.overlap, tip + 0.2), 'lead_in')
+            .line((-self.overlap, tip), 'hook')
+            .line((inner, catch), 'catch')
             .line((inner, foot), 'inner')
             .build())
 

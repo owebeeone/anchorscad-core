@@ -12,10 +12,13 @@ Coordinates follow the board. The origin is the centre of its top face, which is
 also the height where the lid meets the base. USB is at +X.
 '''
 
+import math
+
 import anchorscad as ad
 
 from anchorscad_models.basic.box_side_bevels import BoxSideBevels
-from anchorscad_models.cases.pico.pico_outline import PicoBoard, PicoOutline
+from anchorscad_models.cases.pico.pico_outline import (
+    PicoBoard, PicoHeaders, PicoOutline)
 from anchorscad_models.fastners.cantilever_snap import (
     BoardClip, CantileverSnapArm, CantileverSnapCatch)
 
@@ -37,7 +40,9 @@ class PicoCaseFrame(ad.CompositeShape):
     side_gap: float=ad.dtfield(
         2.0, 'Gap at each side of the board, room for the snaps (mm)')
     corner_radius: float=ad.dtfield(3, 'Radius of the vertical edges (mm)')
-    edge_chamfer: float=ad.dtfield(0.8, 'Chamfer on the outer rims (mm)')
+    edge_chamfer: float=ad.dtfield(0.8, 'Width of the chamfer on the outer rims (mm)')
+    edge_angle: float=ad.dtfield(
+        30, 'Slope of the chamfer from vertical, low enough to print without support (degrees)')
     epsilon: float=ad.dtfield(0.01, 'Overlap between joined shapes (mm)')
     fn: int=ad.dtfield(48, 'Number of facets in curves')
 
@@ -55,6 +60,10 @@ class PicoCaseFrame(ad.CompositeShape):
         x, y, _ = self.inner_size(0)
         return (x + 2 * self.wall, y + 2 * self.wall, height)
 
+    def edge_height(self) -> float:
+        '''Height of the chamfer on the outer rims.'''
+        return self.edge_chamfer / math.tan(math.radians(self.edge_angle))
+
     def inner_wall(self, side, x):
         '''The seam on the inner face of a long wall, +Y facing out.'''
         return side * ad.translate((x, self.inner_size(0)[1] / 2, 0))
@@ -66,7 +75,7 @@ class PicoCaseBase(PicoCaseFrame):
     '''The lower half of the case. The Pico clips into this.'''
     clip_positions: tuple=ad.dtfield(
         (-15, 15), 'Where the board clips are along each side, from the middle (mm)')
-    post_r: float=ad.dtfield(1.9, 'Radius of the posts under the mounting holes (mm)')
+    post_r: float=ad.dtfield(1.8, 'Radius of the posts under the mounting holes (mm)')
     pin_r: float=ad.dtfield(0.9, 'Radius of the pins in the mounting holes (mm)')
 
     clip_floor_depth: float=ad.dtfield(
@@ -84,7 +93,7 @@ class PicoCaseBase(PicoCaseFrame):
         depth = self.underside + board_z
         height = depth + self.floor
         c = self.edge_chamfer
-        profile = (ad.PathBuilder().move((-c, 0)).line((0, c), 'chamfer')
+        profile = (ad.PathBuilder().move((-c, 0)).line((0, self.edge_height()), 'chamfer')
                    .line((0, height), 'side').build())
 
         # Cuts the opening and the plug recess for the USB socket.
@@ -153,7 +162,7 @@ class PicoCaseLid(PicoCaseFrame):
         h = self.headroom
         height = h + self.floor
         c = self.edge_chamfer
-        profile = (ad.PathBuilder().move((0, 0)).line((0, height - c), 'side')
+        profile = (ad.PathBuilder().move((0, 0)).line((0, height - self.edge_height()), 'side')
                    .line((-c, height), 'chamfer').build())
 
         # Cuts the opening and the plug recess for the USB socket.
@@ -218,12 +227,18 @@ class PicoCase(ad.CompositeShape):
 
     lift: float=ad.dtfield(0, 'How far the lid is lifted off the base (mm)')
     show_board: bool=ad.dtfield(True, 'Include the board')
+    show_headers: bool=ad.dtfield(False, 'Include pin headers')
+    headers_node: ad.Node=ad.ShapeNode(PicoHeaders, {'below': 'headers_below'}, expose_all=True)
 
     EXAMPLE_SHAPE_ARGS=ad.args()
     EXAMPLE_ANCHORS=()
     EXAMPLES_EXTENDED={
         'open': ad.ExampleParams(shape_args=ad.args(lift=20)),
         'tall': ad.ExampleParams(shape_args=ad.args(headroom=20)),
+        'headers_above': ad.ExampleParams(
+            shape_args=ad.args(show_headers=True, headroom=8.5, lift=20)),
+        'headers_below': ad.ExampleParams(
+            shape_args=ad.args(show_headers=True, headers_below=True, underside=8.5, lift=20)),
     }
 
     def build(self) -> ad.Maker:
@@ -234,6 +249,10 @@ class PicoCase(ad.CompositeShape):
         if self.show_board:
             maker.add_at(self.board_node().solid('board').part(ad.Part('board'))
                          .colour('green').at())
+        if self.show_headers:
+            # Low priority so that the headers never cut the parts to print.
+            maker.add_at(self.headers_node().solid('headers')
+                         .part(ad.Part('headers', priority=1)).at())
         return maker
 
 

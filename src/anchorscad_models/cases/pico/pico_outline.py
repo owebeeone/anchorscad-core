@@ -13,6 +13,7 @@ of the board's top face.
 import anchorscad as ad
 
 import anchorscad_models.cases.outline_tools as ot
+from anchorscad_models.components.header.header import Header
 
 
 USB_OVERHANG = 1.3
@@ -155,6 +156,42 @@ class PicoBoard(PicoOutline):
         maker.add_at(hole.hole(('pin', number)).at('centre'), post=centre)
         maker.add_at(hole.hole(('castellation', number)).at('centre'),
                      post=centre * ad.tranY(inset))
+
+
+@ad.shape
+@ad.datatree
+class PicoHeaders(ad.CompositeShape):
+    '''
+    Pin headers for a Pico, in the same place as the board. There is one along each
+    side and a short one for the debug pins.
+    '''
+    below: bool=ad.dtfield(False, 'Fit the headers under the board, pins down')
+    board_node: ad.Node=ad.ShapeNode(PicoBoard, prefix='outline_')
+    header_node: ad.Node=ad.ShapeNode(Header, prefix='header_')
+    header_pins_x: int=ad.dtfield(20, 'Pins along each side')
+    header_pins_y: int=ad.dtfield(1, 'Rows of pins along each side')
+
+    EXAMPLE_SHAPE_ARGS=ad.args()
+    EXAMPLE_ANCHORS=()
+
+    def build(self) -> ad.Maker:
+        board = self.board_node()
+        length, width, thickness = board.board_size
+        # The headers stand on the pads.
+        face = ad.tranZ(board.pad_height)
+        if self.below:
+            face = ad.tranZ(-thickness - board.pad_height) * ad.ROTX_180
+        maker = ad.Box((0.1, 0.1, 0.1)).cage('origin').at('centre')
+        side = width / 2 - board.pin_inset
+        for name, pins, place in (
+                ('left', self.header_pins_x, ad.tranY(side)),
+                ('right', self.header_pins_x, ad.tranY(-side)),
+                ('debug', 3, ad.tranX(board.debug_inset - length / 2) * ad.ROTZ_90)):
+            maker.add_at(
+                self.header_node(pins_x=pins).solid(name)
+                    .at('face_centre', 'base', post=ad.ROTX_180),
+                'centre', post=place * face)
+        return maker
 
 
 MAIN_DEFAULT=ad.ModuleDefault(all=True)

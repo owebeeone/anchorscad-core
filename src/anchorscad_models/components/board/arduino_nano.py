@@ -113,7 +113,12 @@ class ArduinoNanoClassic(ad.CompositeShape):
 class ArduinoNanoClassicMountPad(ad.CompositeShape):
 
     board_node: ad.Node = ad.ShapeNode(ArduinoNanoClassic, {})
-    board: ArduinoNanoClassic = ad.dtfield(self_default=lambda s: s.board_node())
+    mock_board_material = ad.Material('mock_board', kind=ad.NON_PHYSICAL_MATERIAL_KIND)
+    # The header is part of the mock board, so it isn't printed either.
+    board: ArduinoNanoClassic = ad.dtfield(
+        self_default=lambda s: s.board_node(
+            icsp_header_plastic_material=s.mock_board_material,
+            icsp_header_metal_material=s.mock_board_material))
     
     pad_margin: tuple=(0.2, 0.2, 6)
     pad_box_size: tuple[float, float, float] = ad.dtfield(
@@ -136,8 +141,6 @@ class ArduinoNanoClassicMountPad(ad.CompositeShape):
     
     
     pcb_screw_hole_node: ad.Node=ad.dtfield(ad.ShapeNode(FlatHeadScrew, prefix='pcb_screw_hole_'))
-    
-    mock_board_material = ad.Material('mock_board', kind=ad.NON_PHYSICAL_MATERIAL_KIND)
     
     EXAMPLE_SHAPE_ARGS = ad.args(fn=64,
                                  pcb_screw_hole_hide_cage=False,

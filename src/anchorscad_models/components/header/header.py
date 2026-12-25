@@ -109,6 +109,16 @@ class Header(ad.CompositeShape):
     pins_x: int=2
     pins_y: int=3
     
+    # The pins displace the plastic around them.
+    plastic_material: ad.Material=ad.dtfield(
+        ad.Material('header_plastic', priority=5),
+        'Material of the base')
+    metal_material: ad.Material=ad.dtfield(
+        ad.Material('header_metal', priority=6),
+        'Material of the pins')
+    plastic_colour: str=ad.dtfield('black', 'Colour of the base')
+    metal_colour: str=ad.dtfield('gold', 'Colour of the pins')
+
     pin_node: ad.Node=ad.ShapeNode(HeaderPin)
     base_node: ad.Node=ad.ShapeNode(
         HeaderBase, {'pitch': 'pitch'}, prefix='base_', expose_all=True)
@@ -125,8 +135,10 @@ class Header(ad.CompositeShape):
         pin_shape = self.pin_node()
         base_shape = self.base_node()
         
-        base_shape_maker = base_shape.solid('base').at('base')
-        pin_shape_maker = pin_shape.solid('pin').at('base', post=ad.tranZ(-self.solder_side_l))
+        base_shape_maker = base_shape.solid('base') \
+            .material(self.plastic_material).colour(self.plastic_colour).at('base')
+        pin_shape_maker = pin_shape.solid('pin') \
+            .material(self.metal_material).colour(self.metal_colour).at('base', post=ad.tranZ(-self.solder_side_l))
         
         base_shape_maker.add_at(pin_shape_maker, 'base')
         
