@@ -152,6 +152,8 @@ class ExampleRunner:
     source_repo: rs.SourceRepo = None
     attempted_source_repo: bool = False
     copied_source_filename: str = None
+    session: object = None  # Shares repeated shapes between the files of one class.
+    session_class: type = None
 
     def __post_init__(self):
         self.module_dir = os.path.sep.join(self.module_name.split('.'))
@@ -228,6 +230,20 @@ class ExampleRunner:
 
         return slash_rel_filename, result, full_path
 
+    def get_session(self, clz):
+        '''The examples of one class, and their parts, have most shapes in common.'''
+        if self.session is None or self.session_class is not clz:
+            from pythonopenscad import RenderSession
+
+            self.close_session()
+            self.session, self.session_class = RenderSession(), clz
+        return self.session
+
+    def close_session(self):
+        if self.session is not None:
+            self.session.close()
+        self.session = self.session_class = None
+
     def file_writer(self, obj, clz, example_name, base_example_name, part_name=None):
         sanitized_part_name = core.sanitize_name(part_name) if part_name else None
         rel_filename: str = None
@@ -254,11 +270,9 @@ class ExampleRunner:
         png = png_full_path if self.argp.gen_png else None
 
         if self.argp.mesh_backend == 'manifold':
-            from pythonopenscad import generate_resources
-
             width, height = map(int, self.argp.imgsize.split(',')) if png else (800, 600)
-            written = generate_resources(obj, scad=scad_full_path, stl=stl, three_mf=three_mf,
-                                         png=png, width=width, height=height)
+            written = self.get_session(clz).generate_resources(
+                obj, scad=scad_full_path, stl=stl, three_mf=three_mf, png=png, width=width, height=height)
             runner_example.stl_file = stl_rel_filename if 'stl' in written else None
             runner_example.f3mf_file = f3mf_rel_filename if 'three_mf' in written else None
             runner_example.png_file = png_rel_filename if 'png' in written else None
@@ -617,6 +631,7 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             ex_runner.end_example,
             ex_runner.parts_writer,
         )
+        ex_runner.close_session()
 
         runner_status = ex_runner.write_runner_status()
 

@@ -904,12 +904,16 @@ class RenderResult():
             return
         
         if mesh_renderer is None:
-            mesh_renderer = M3dRenderer()
-            
-        self.rendered_shape_mesh = self.rendered_shape.renderObj(mesh_renderer)
-        
+            # The parts are made of the same shapes as the whole model.
+            with posc.RenderSession() as session:
+                self._build_mesh(session.render)
+        else:
+            self._build_mesh(lambda obj: obj.renderObj(mesh_renderer))
+
+    def _build_mesh(self, render_obj):
+        self.rendered_shape_mesh = render_obj(self.rendered_shape)
         for name, obj in self.parts.items():
-            self.parts_mesh[name] = obj.renderObj(mesh_renderer)
+            self.parts_mesh[name] = render_obj(obj)
 
     
 def render(shape: core.Shape, 

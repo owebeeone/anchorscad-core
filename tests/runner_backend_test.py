@@ -86,3 +86,44 @@ def test_source_copy_creates_module_directory(tmp_path, monkeypatch):
     runner = ar.ExampleRunner(str(tmp_path), "example.fixture", args.out_file_format, args)
     runner.set_source_repo(Fixture)
     assert (tmp_path / runner.copied_source_filename).is_file()
+
+
+def test_runner_shares_shapes_between_the_files_of_one_class(tmp_path, monkeypatch):
+    monkeypatch.setattr(ar.ExampleRunner, 'set_source_repo', lambda *_: None)
+    built = []
+    original = p.M3dRenderer._cube
+    monkeypatch.setattr(p.M3dRenderer, '_cube', lambda *args: built.append(args) or original(*args))
+
+    class Other:
+        pass
+
+    args = ar.AnchorScadRunner(['models']).argp
+    args.gen_png = False
+    runner = ar.ExampleRunner(str(tmp_path), 'models', args.out_file_format, args)
+    part = p.Union()(p.Cube(2))
+    runner.file_writer(p.LazyUnion()(part), Fixture, 'one', 'one')
+    runner.parts_writer({'part': p.LazyUnion()(part)}, Fixture, 'one', 'one')
+    runner.file_writer(p.LazyUnion()(p.Union()(p.Cube(2))), Fixture, 'two', 'two')
+    assert len(built) == 1
+    first = runner.session
+    runner.file_writer(p.LazyUnion()(part), Other, 'one', 'one')
+    assert len(built) == 2
+    with pytest.raises(RuntimeError, match='closed'):
+        first.render(part)
+    runner.close_session()
+    assert runner.session is None
+
+
+def test_build_mesh_shares_shapes_between_the_model_and_its_parts(monkeypatch):
+    import anchorscad as ad
+
+    built = []
+    original = p.M3dRenderer._cube
+    monkeypatch.setattr(p.M3dRenderer, '_cube', lambda *args: built.append(args) or original(*args))
+    maker = ad.Box([1, 2, 3]).solid('a').part(ad.Part('a')).at()
+    maker.add(ad.Box([1, 2, 3]).solid('b').part(ad.Part('b')).at(post=ad.tranX(5)))
+    result = ad.render(maker)
+    result.build_mesh()
+    assert len(built) == 1
+    assert len(result.parts_mesh) == 2
+    assert result.rendered_shape_mesh.get_solid_manifold().volume() == pytest.approx(12)
