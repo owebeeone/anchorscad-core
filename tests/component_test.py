@@ -113,3 +113,38 @@ def test_labelled_pico_board_is_the_same_board(tmp_path):
     assert 'gpio' in groups and not groups & ids
     assert {n - 1 for n in PicoBoard.GROUND_PINS} | {32} == {
         i for i, name in enumerate(PICO_PIN_NAMES) if name.endswith('GND')}
+
+
+@pytest.mark.parametrize('mode', ['hole', 'cage'])
+def test_labels_are_dropped_from_holes_and_cages(mode):
+    board = box('b', 'board')
+    board.add(box('c', 'chip', 1))
+    maker = ad.Box([9, 9, 9]).solid('body').component('case').at('centre')
+    maker.add(getattr(board, mode)('cut').at('centre'))
+    outer = maker.solid('outer').component('case').at()
+    assert regions(outer) == [('case', 'default', 729 - (12 if mode == 'hole' else 0))]
+
+
+def test_a_board_with_another_connector():
+    from anchorscad_models.cases import outline_tools as ot
+    from anchorscad_models.cases.pico.pico_outline import PICO_USB, PicoOutline
+
+    @ad.shape
+    @ad.datatree
+    class Board(PicoBoard):
+        ALL_ACCESS_ITEMS = (
+            ot.OutlineLayout(ad.surface_args('face_corner', 4, 1), (('plug', PICO_USB, ad.tranX(21 / 2)),)),
+            PicoOutline.TOP_ACCESS)
+
+    assert regions(Board(fn=8).solid('board').at())
+    found = regions(Board(fn=8, label_components=True).solid('board').at())
+    assert {('plug', 'metal'), ('bootsel', 'white plastic')} <= {region[:2] for region in found}
+
+
+@pytest.mark.parametrize('selection', [{}, {'part_name': 'default'}, {'material_name': 'gold'}])
+def test_shape_viewer_keeps_the_ontology(selection):
+    from anchorscad.ad_viewer import make_poscbase
+    from pythonopenscad.components import model_ontology
+
+    assert model_ontology(make_poscbase(PicoBoard, 'components', **selection)()) == PICO_ONTOLOGY
+    assert model_ontology(make_poscbase(PicoBoard, **selection | {'material_name': None})()) is None

@@ -26,7 +26,8 @@ def make_poscbase(
                          f"Available examples: {available_examples}")
 
     def make_model():
-        result = render(maker)
+        ontology = shape_clz.get_example_params(example_name).ontology
+        result = render(maker, ontology=ontology)
         if part_name is None:
             shape = result.rendered_shape
         else:
@@ -57,7 +58,8 @@ def make_poscbase(
             raise ValueError(f"Material {material_name} not found in shape. "
                              f"Available materials: {materials}")
 
-        return posc.LazyUnion()(*modules)
+        selection = posc.LazyUnion()(*modules)
+        return selection.setDescriptor(ontology) if ontology else selection
     return make_model
 
 

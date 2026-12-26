@@ -769,7 +769,11 @@ class Context():
         last_mapped_attributes = self.get_last_mapped_attributes()
         
         if attributes and attributes.component:
-            self._check_component(last_attrs.component, attributes.component, shape_name)
+            if any(m.mode in ('hole', 'cage') for m in (mode, *(entry.mode for entry in self.stack))):
+                # What cuts a shape, or only guides it, isn't one of its components.
+                attributes = attributes.with_component(None)
+            else:
+                self._check_component(last_attrs.component, attributes.component, shape_name)
         
         merged_attrs = last_attrs.merge(attributes)
         diff_attrs = last_attrs.diff(merged_attrs)

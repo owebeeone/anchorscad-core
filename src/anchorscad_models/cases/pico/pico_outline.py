@@ -161,8 +161,9 @@ class PicoBoard(PicoOutline):
     def finish(self, name, shape):
         if name == 'board':
             return self.labelled(ad.Component('board', 'Board'), 'green', shape)
-        colour = {'usb': PICO_USB, 'bootsel': PICO_BOOTSEL}[name].colour
-        return self.labelled(ad.Component(name, name.upper()), colour, shape)
+        colours = {item: model.colour for layout in self.ALL_ACCESS_ITEMS
+                   for item, model, _ in layout.accessor_specs}
+        return self.labelled(ad.Component(name, name.upper()), colours[name], shape)
 
     def labelled(self, component, colour, shape):
         if not self.label_components:
