@@ -75,6 +75,32 @@ class PicoOutline(ot.BaseOutline):
     EXAMPLE_SHAPE_ARGS=ad.args(fn=32)
 
 
+GROUND = 'GND'
+# The names of pins 1 to 43.
+PICO_PIN_NAMES = (
+    'GP0', 'GP1', GROUND, 'GP2', 'GP3', 'GP4', 'GP5', GROUND, 'GP6', 'GP7',
+    'GP8', 'GP9', GROUND, 'GP10', 'GP11', 'GP12', 'GP13', GROUND, 'GP14', 'GP15',
+    'GP16', 'GP17', GROUND, 'GP18', 'GP19', 'GP20', 'GP21', GROUND, 'GP22', 'RUN',
+    'GP26', 'GP27', 'AGND', 'GP28', 'ADC_VREF', '3V3', '3V3_EN', GROUND, 'VSYS', 'VBUS',
+    'SWCLK', GROUND, 'SWDIO')
+
+PICO_PIN_KINDS = {
+    GROUND: 'ground', 'AGND': 'ground', 'RUN': 'control', '3V3_EN': 'control', 'ADC_VREF': 'power',
+    '3V3': 'power', 'VSYS': 'power', 'VBUS': 'power', 'SWCLK': 'debug', 'SWDIO': 'debug'}
+
+# What the components of a PicoBoard are, and what they are for.
+PICO_ONTOLOGY = ad.Ontology(
+    tuple((f'pin/{number}', kind)
+          for number, name in enumerate(PICO_PIN_NAMES, 1)
+          for kind in ('pin', PICO_PIN_KINDS.get(name, 'gpio')))
+    + (('rp2040', 'chip'), ('flash', 'chip'), ('flash', 'memory'),
+       ('regulator', 'chip'), ('regulator', 'power supply'),
+       ('inductor', 'power supply'), ('diode', 'power supply'),
+       ('input_capacitor', 'capacitor'), ('input_capacitor', 'power supply'),
+       ('output_capacitor', 'capacitor'), ('output_capacitor', 'power supply'),
+       ('crystal', 'clock'), ('usb', 'connector'), ('bootsel', 'button'), ('led', 'indicator')))
+
+
 @ad.shape
 @ad.datatree(chain_post_init=True)
 class PicoBoard(PicoOutline):
@@ -83,6 +109,9 @@ class PicoBoard(PicoOutline):
 
     The holes for header pins are named ('pin', 1) to ('pin', 40), numbered as in
     the datasheet. ('pin', 41) to ('pin', 43) are SWCLK, GND and SWDIO.
+
+    With label_components, exported 3MF and GLB files identify each component and
+    pin. A labelled board can't be part of another component.
     '''
     pin_pitch: float=ad.dtfield(2.54, 'Distance between pins (mm)')
     pin_r: float=ad.dtfield(0.5, 'Radius of the pin holes (mm)')
@@ -91,6 +120,16 @@ class PicoBoard(PicoOutline):
     pad_width: float=ad.dtfield(1.6, 'Width of the pads (mm)')
     pad_height: float=ad.dtfield(0.03, 'How far the pads stand off the board (mm)')
     pin_fn: int=ad.dtfield(24, 'Number of facets in the pin holes')
+
+    label_components: bool=ad.dtfield(False, 'Give each component and pin its own label and material')
+
+    # The material that each colour stands for, when labelled.
+    MATERIALS={
+        'gold': ad.Material('gold', priority=6),  # The board gives way to its pads.
+        'silver': ad.Material('metal'),
+        'dimgray': ad.Material('black plastic'),
+        'white': ad.Material('white plastic'),
+        'tan': ad.Material('ceramic')}
 
     # The ground pads have square ends.
     GROUND_PINS=(3, 8, 13, 18, 23, 28, 33, 38, 42)
@@ -114,11 +153,30 @@ class PicoBoard(PicoOutline):
 
     ALL_ACCESS_ITEMS=(USB_ACCESS, PicoOutline.TOP_ACCESS)
 
+    EXAMPLES_EXTENDED={
+        'components': ad.ExampleParams(
+            shape_args=ad.args(fn=32, label_components=True),
+            ontology=PICO_ONTOLOGY)}
+
+    def finish(self, name, shape):
+        if name == 'board':
+            return self.labelled(ad.Component('board', 'Board'), 'green', shape)
+        colour = {'usb': PICO_USB, 'bootsel': PICO_BOOTSEL}[name].colour
+        return self.labelled(ad.Component(name, name.upper()), colour, shape)
+
+    def labelled(self, component, colour, shape):
+        if not self.label_components:
+            return shape
+        material = self.MATERIALS.get(colour, ad.Material('board'))
+        return shape.colour(colour).material(material).component(component)
+
     def build(self) -> ad.Maker:
         maker = super().build()
         for name, (x, y), size, colour in self.COMPONENTS:
             maker.add_at(
-                ad.Box(size).solid(name).colour(colour).at('face_centre', 'base', post=ad.ROTX_180),
+                self.labelled(ad.Component(name, name.replace('_', ' ')), colour,
+                              ad.Box(size).solid(name).colour(colour))
+                    .at('face_centre', 'base', post=ad.ROTX_180),
                 post=ad.translate((x, y, 0)))
         for number in range(1, 44):
             self.add_pin(maker, number)
@@ -145,12 +203,17 @@ class PicoBoard(PicoOutline):
         height = thickness + 2 * self.pad_height
         centre = self.pin_at(number) * ad.tranZ(-thickness / 2)
 
+        name = PICO_PIN_NAMES[number - 1]
+        component = ad.Component(f'pin/{number}', f'{number} {name}', {'number': number, 'net': name})
+
         pad = ad.Box((self.pad_width, inset + inner, height))
-        maker.add_at(pad.solid(('pad', number)).colour('gold').at('centre'),
+        maker.add_at(self.labelled(component, 'gold', pad.solid(('pad', number)).colour('gold'))
+                         .at('centre'),
                      post=centre * ad.tranY((inset - inner) / 2))
         if round_end:
             end = ad.Cylinder(r=self.pad_width / 2, h=height, fn=self.pin_fn)
-            maker.add_at(end.solid(('pad_end', number)).colour('gold').at('centre'), post=centre)
+            maker.add_at(self.labelled(component, 'gold', end.solid(('pad_end', number)).colour('gold'))
+                             .at('centre'), post=centre)
 
         hole = ad.Cylinder(r=self.pin_r, h=height + 1, fn=self.pin_fn)
         maker.add_at(hole.hole(('pin', number)).at('centre'), post=centre)

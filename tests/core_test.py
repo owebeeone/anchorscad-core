@@ -8,6 +8,7 @@ import unittest
 import anchorscad_lib.linear as l
 from anchorscad.core import Box, Colour, Text, Cone, Arrow, Coordinates, \
     Sphere, AnnotatedCoordinates, at_spec, lazy_shape, args, CoordinatesCage
+from anchorscad import graph_model
 from anchorscad.renderer import render
 import os
 import sys
@@ -29,6 +30,11 @@ def pick_colour(face, corner):
     return COLOURS[(face * 17 + corner) % len(COLOURS)]
 
 class CoreTest(unittest.TestCase):
+    
+    @classmethod
+    def setUpClass(cls):
+        # The golden files have the ids that a new process gives.
+        graph_model._num = 0
     
     def setUp(self):
         self.points = []

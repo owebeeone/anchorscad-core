@@ -435,7 +435,7 @@ python -m anchorscad.runner.anchorscad_runner src/anchorscad_models/tutorial
 
 For each example or part, `generate_resources` reuses the same rendered regions
 for all requested outputs. STL merges printable solids. 3MF preserves materials
-and reference geometry.
+and reference geometry. Add `--gen-glb` for GLB files, which 3D viewers can open.
 
 - **Windows** generates coloured PNGs in memory without opening a window.
 - **Linux and macOS** use a hidden OpenGL window for PNGs. On a machine without

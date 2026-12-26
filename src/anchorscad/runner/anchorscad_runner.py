@@ -266,15 +266,21 @@ class ExampleRunner:
             clz, example_name, base_example_name, 'png', sanitized_part_name
         )
         stl = stl_full_path if self.argp.gen_stl else None
+        glb_rel_filename, _, glb_full_path = self.gen_filenames_and_runner(
+            clz, example_name, base_example_name, 'glb', sanitized_part_name
+        )
         three_mf = f3mf_full_path if self.argp.gen_3mf else None
+        glb = glb_full_path if self.argp.gen_glb else None
         png = png_full_path if self.argp.gen_png else None
 
         if self.argp.mesh_backend == 'manifold':
             width, height = map(int, self.argp.imgsize.split(',')) if png else (800, 600)
             written = self.get_session(clz).generate_resources(
-                obj, scad=scad_full_path, stl=stl, three_mf=three_mf, png=png, width=width, height=height)
+                obj, scad=scad_full_path, stl=stl, three_mf=three_mf, glb=glb, png=png,
+                width=width, height=height)
             runner_example.stl_file = stl_rel_filename if 'stl' in written else None
             runner_example.f3mf_file = f3mf_rel_filename if 'three_mf' in written else None
+            runner_example.glb_file = glb_rel_filename if 'glb' in written else None
             runner_example.png_file = png_rel_filename if 'png' in written else None
             return
 
@@ -579,6 +585,11 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             help='Generate 3mf.',
         )
         self.argq.set_defaults(gen_3mf=GENERATE_3MF_DEFAULT)
+
+        self.argq.add_argument(
+            '--gen-glb', dest='gen_glb', action='store_true', default=False,
+            help='Generate glb, for viewing. Needs the manifold mesh backend.',
+        )
 
         self.argq.add_argument(
             '--out_file_format',

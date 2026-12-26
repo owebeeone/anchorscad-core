@@ -192,6 +192,42 @@ default_5_sphere_9_cured();
 ... rest of definitions
 ```
 
+## Components
+
+A component says which thing a shape belongs to, such as a part on a circuit
+board. It is separate from its part and material, and is only a label: it never
+changes the geometry.
+
+```python
+import anchorscad as ad
+
+c1 = ad.Component('power/C1', 'C1', {'value': '100nF'})
+maker = ad.Box([2, 1, 1]).solid('c1').component(c1).at()
+
+ontology = ad.Ontology((
+    ('power/C1', 'decoupling'),
+    ('power/C1', 'ceramic capacitor'),
+    ('ceramic capacitor', 'capacitor')))
+model = ad.render(maker, ontology=ontology).rendered_shape
+```
+
+- The first value is the id, which is unique in the model. The label and data are
+  optional. `.component('power/C1')` is enough when there is only an id.
+- A label covers everything inside the shape. Shapes with the same id become one
+  component, wherever they are.
+- A component can't contain a different one. That is an error, and so is giving
+  one id two descriptions.
+- An intersection, hull or Minkowski sum can't mix components. Label the result.
+- A hole has no component.
+
+An ontology links names to broader ones. A name can have several, but the links
+can't form a loop. Names don't have to be component ids. For an example, set
+`EXAMPLE_ONTOLOGY`, or `ontology` in its `ExampleParams`.
+
+3MF and GLB files store both. Write GLB with `generate_resources(model,
+glb="board.glb")`, or `--gen-glb` in the example runner. `PicoBoard` has a
+`components` example.
+
 ## Slicer support
 
 For printing, open the physical 3MF for the part you want to fabricate. Keep

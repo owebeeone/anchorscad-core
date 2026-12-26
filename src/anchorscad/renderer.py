@@ -13,6 +13,7 @@ from dataclasses_json import dataclass_json, config
 from anchorscad import core, graph_model
 import anchorscad_lib.linear as l
 import pythonopenscad as posc
+from pythonopenscad.render_cache import share
 from pythonopenscad.m3dapi import M3dRenderer, RenderContext
 from typing import Any, Hashable, Dict, List, Tuple, Set, Optional, Union
 from functools import total_ordering
@@ -94,10 +95,16 @@ def _make_identifier_from_tuple(names: Tuple[str, ...]) -> str:
 @total_ordering
 @dataclass(frozen=True)
 class PartMaterial:
-    '''A part and material combination.'''
+    '''A part, material and component combination. Different components are kept
+    apart, but they never cut each other.'''
     part: Optional[core.Part]
     material: Optional[core.Material]
+    component: Optional[core.Component] = None
     
+    
+    def __str__(self) -> str:
+        component = f', component={self.component!r}' if self.component else ''
+        return f'PartMaterial(part={self.part!r}, material={self.material!r}{component})'
     
     def get_part(self) -> core.Part:
         '''Returns the part or the default part if None.'''
@@ -111,7 +118,11 @@ class PartMaterial:
         '''Returns the part and material as a tuple.'''
         part = self.get_part()
         material = self.get_material()
-        return (part.priority, part.name, material.priority, material.name)
+        return (part.priority, part.name, material.priority, material.name, self.get_component_id())
+    
+    def get_component_id(self) -> str:
+        '''Returns the id of the component or an empty string if None.'''
+        return self.component.id if self.component else ''
     
     def get_part_material_name(self) -> Tuple[str, str]:
         '''Returns the part and material names as a tuple.'''
@@ -162,7 +173,9 @@ class PartMaterial:
         m_pri_formatted = format_priority(material.priority)
         m_sanitized = core.sanitize_name(material.name)
         
-        return f'{p_sanitized}_{p_pri_formatted}_{m_sanitized}_{m_pri_formatted}'
+        component = f'_{core.sanitize_name(self.component.id)}' if self.component else ''
+        
+        return f'{p_sanitized}_{p_pri_formatted}_{m_sanitized}_{m_pri_formatted}{component}'
     
     def description(self) -> str:
         '''Returns a description of the PartMaterial.'''
@@ -173,8 +186,9 @@ class PartMaterial:
                            if self.material else f'undef-{material.name}'
         if not material.kind.physical:
             material_defined = material_defined + ' non-physical'
+        component = f' - component {self.component.id}' if self.component else ''
         
-        return f'PartMaterial {part_defined} - {material_defined}'
+        return f'PartMaterial {part_defined} - {material_defined}{component}'
 
 
 @dataclass
@@ -264,6 +278,9 @@ class PartMarterialResolver:
         
         cured_map: Dict[PartMaterial, Any] = dict()
         
+        # Components of the same part and material are cut by the same objects.
+        shared_cure_items: Dict[Tuple[int, ...], Any] = dict()
+        
         for i in range(len(physical_list)):
             part_material, obj = physical_list[i]
             cure_list = []
@@ -278,6 +295,9 @@ class PartMarterialResolver:
                 if len(cure_list) + len(self.holes) > 1:
                     cure_item = self.model.Union()(*cure_list, *self.holes)
                     cure_item.setMetadataName(f'cured {part_material}')
+                    if part_material.component:
+                        key = tuple(id(item) for item in (*cure_list, *self.holes))
+                        cure_item = shared_cure_items.setdefault(key, share(cure_item))
                 else:
                     cure_item = cure_list[0] if len(cure_list) > 0 else self.holes[0]
                 # Create a new object with the higher priority materials removed.
@@ -298,15 +318,20 @@ class PartMarterialResolver:
         
         # Collect the physical parts.
         for part_material, obj in cured_map.items():
+            component = part_material.get_component_id()
+            material_name = part_material.get_material().name
             parts[(part_material.get_part().name, 'physical')] \
-                 [part_material.get_material().name].append(obj)
-            all_parts[part_material.get_part_material_name() + ('physical',)].append(obj)
+                 [(material_name, component) if component else material_name].append(obj)
+            all_parts[part_material.get_part_material_name() + ('physical',)
+                      + ((component,) if component else ())].append(obj)
             
         non_physical_map: Dict[str, List[Any]] = defaultdict(list)
         
         for part_material, obj in non_physical_list:
             non_physical_map[(part_material.get_part().name, 'non_physical')].append(obj)
-            all_parts[part_material.get_part_material_name() + ('non_physical',)].append(obj)
+            component = part_material.get_component_id()
+            all_parts[part_material.get_part_material_name() + ('non_physical',)
+                      + ((component,) if component else ())].append(obj)
         
         part_models: Dict[str, Any] = dict()
         for k, v in parts.items():
@@ -430,9 +455,10 @@ class Container():
         self._extend_part_material_solids(combining_state.part_material_solid)
         self.holes.extend(combining_state.holes)
 
-    def add_solid(self, *obj, part: Optional[core.Part], material: Optional[core.Material]):
+    def add_solid(self, *obj, part: Optional[core.Part], material: Optional[core.Material],
+                  component: Optional[core.Component]=None):
         container = self._get_or_create_part_material_solid_container(
-            PartMaterial(part, material))
+            PartMaterial(part, material, component))
         self._apply_name(obj)
         container.extend(obj)
         
@@ -453,7 +479,21 @@ class Container():
         holes = self.holes
         part_material_solid = list(self.part_material_solids.items()) 
         
+        if self.mode.has_operator_container:
+            # The operator would apply to each component by itself.
+            components = {part_material.get_component_id() for part_material, _ in part_material_solid}
+            if len(components) > 1:
+                names = ', '.join(repr(c) if c else 'none' for c in sorted(components))
+                raise ValueError(
+                    f"The {self.mode.mode} at {self.shape_name!r} mixes components ({names}). "
+                    "Label the whole of it instead.")
+        
         force_container = self.mode.has_operator_container or True
+        
+        if holes and len(part_material_solid) > 1 and any(
+                part_material.component for part_material, _ in part_material_solid):
+            # There can be hundreds of components to cut.
+            holes = [share(self.model.Union()(*holes))]
         
         # Combining solids and holes causes the result to have no holes.
         result = CombiningState()
@@ -682,6 +722,11 @@ class ContextEntry():
             return self.mapped_attributes.part
         return None
     
+    def get_component(self):
+        if self.attributes:
+            return self.attributes.component
+        return None
+    
     def get_attributes_map(self):
         if self.attributes:
             return self.attributes.material_map
@@ -692,9 +737,20 @@ class Context():
     renderer: 'Renderer' = field(repr=False)
     stack: List[ContextEntry] = field(default_factory=list, init=False)
     model: Any = field(init=False)
+    components: Dict[str, core.Component] = field(default_factory=dict, init=False)
     
     def __post_init__(self):
         self.model = self.renderer.model
+        
+    def _check_component(self, outer: core.Component, component: core.Component, shape_name):
+        known = self.components.setdefault(component.id, component)
+        if known != component:
+            raise ValueError(
+                f'Component {component.id!r} at {shape_name!r} has two different descriptions.')
+        if outer and outer != component:
+            raise ValueError(
+                f'Component {component.id!r} at {shape_name!r} is inside component {outer.id!r}. '
+                "A component can't contain another one.")
         
     def map_attributes(self, merged_attrs: core.ModelAttributes) -> core.ModelAttributes:
         '''Maps the attributes if there is a material_map set.'''
@@ -711,6 +767,9 @@ class Context():
         '''Pushes a new context onto the stack. The context is an accumulation of the current state'''
         last_attrs = self.get_last_attributes()
         last_mapped_attributes = self.get_last_mapped_attributes()
+        
+        if attributes and attributes.component:
+            self._check_component(last_attrs.component, attributes.component, shape_name)
         
         merged_attrs = last_attrs.merge(attributes)
         diff_attrs = last_attrs.diff(merged_attrs)
@@ -812,7 +871,8 @@ class Context():
         self.renderer.material_stats.add(
             self.get_current_graph_path(), material, material, material_map, part)
         
-        last_context.container.add_solid(*obj, part=part, material=material)
+        last_context.container.add_solid(
+            *obj, part=part, material=material, component=last_context.get_component())
 
 
 @dataclass
@@ -918,15 +978,22 @@ class RenderResult():
     
 def render(shape: core.Shape, 
            initial_frame: l.GMatrix=None, 
-           initial_attrs: core.ModelAttributes=None) -> RenderResult:
+           initial_attrs: core.ModelAttributes=None,
+           ontology: core.Ontology=None) -> RenderResult:
     '''Renders a shape and returns a RenderResult.
     args:
         shape: The shape to render.
         initial_frame: The initial reference frame.
         initial_attrs: The initial attributes.
+        ontology: Relates the names of the shape's components. Exported 3MF and GLB
+            files store it.
     '''
     renderer = Renderer(initial_frame, initial_attrs)
     shape.render(renderer)
     renderer.close()
-    return renderer.make_result(shape, renderer.result)
+    result = renderer.make_result(shape, renderer.result)
+    if ontology:
+        for model in (result.rendered_shape, *result.parts.values()):
+            model.setDescriptor(ontology)
+    return result
 

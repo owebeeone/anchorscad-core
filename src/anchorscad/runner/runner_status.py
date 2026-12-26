@@ -112,6 +112,7 @@ class RunnerExamplePartResults(object):
     scad_file: Optional[str]=None
     stl_file: Optional[str]=None # The STL file.
     f3mf_file: Optional[str]=None # The 3MF file (possibly multi-part/material).
+    glb_file: Optional[str]=None # The GLB file, for viewing.
     png_file: Optional[str]=None # The PNG image file.
     openscad_err_file: Optional[str]=None # The OpenSCAD stderr file.
     openscad_err_file_size: Optional[int]=None # Size of the error file.
@@ -138,6 +139,7 @@ class RunnerExampleResults(object):
     scad_file: Optional[str]=None # The OpenSCAD file.
     stl_file: Optional[str]=None # The STL file.
     f3mf_file: Optional[str]=None # The 3MF file (possibly multi-part/material).
+    glb_file: Optional[str]=None # The GLB file, for viewing.
     png_file: Optional[str]=None # The PNG image file.
     openscad_err_file: Optional[str]=None # The OpenSCAD stderr file.
     openscad_err_file_size: Optional[int]=None # Size of the error file.

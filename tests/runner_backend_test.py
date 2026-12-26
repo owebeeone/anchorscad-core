@@ -127,3 +127,36 @@ def test_build_mesh_shares_shapes_between_the_model_and_its_parts(monkeypatch):
     assert len(built) == 1
     assert len(result.parts_mesh) == 2
     assert result.rendered_shape_mesh.get_solid_manifold().volume() == pytest.approx(12)
+
+
+def test_examples_write_glb_with_their_ontology(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import anchorscad as ad
+
+    class Labelled(ad.CompositeShape):
+        EXAMPLE_ONTOLOGY = ad.Ontology((('r1', 'resistor'),))
+        EXAMPLES_EXTENDED = {'plain': ad.ExampleParams()}
+
+        def build(self):
+            return ad.Box([1, 1, 1]).solid('r1').component('r1').at()
+
+    module = SimpleNamespace(__name__=__name__, Shape=ad.shape(ad.datatree(Labelled)))
+    monkeypatch.setattr(ar.ExampleRunner, 'set_source_repo', lambda *_: None)
+    assert not ar.AnchorScadRunner(['models']).argp.gen_glb
+    args = ar.AnchorScadRunner(['--gen-glb', '--no-gen-png', '--no-gen-stl', '--no-gen-3mf', 'models'])
+    args = ar.AnchorScadRunner(list(args.reconstruct())).argp
+    runner = ar.ExampleRunner(str(tmp_path), 'models', args.out_file_format, args)
+    ignore = lambda *_: None  # noqa: E731
+    stats = ad.render_examples(module, ad.RenderOptions(ad.EMPTY_ATTRS, 0, ()), runner.file_writer,
+                               ignore, ignore, ignore)
+    runner.close_session()
+    assert stats.example_count == 2 and not stats.error_count
+    found = {}
+    for name in ('default', 'plain'):
+        entry, _ = runner.get_example_record(Labelled, name)
+        data = (tmp_path / entry.glb_file).read_bytes()
+        found[name] = json.loads(data[20:20 + int.from_bytes(data[12:16], 'little')])['scenes'][0]['extras']['anchorscad']
+    assert found['default']['ontology']['edges'] == [['r1', 'resistor']]
+    assert 'ontology' not in found['plain']

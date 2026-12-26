@@ -25,6 +25,7 @@ from anchorscad_lib.utils.colours import Colour
 from anchorscad.svg_renderer import HtmlRenderer
 import numpy as np
 import pythonopenscad as posc
+from pythonopenscad import Component, Ontology
 from typing import Any, Generic, Hashable, Dict, List, Tuple, TypeVar, Union, cast
 import builtins
 
@@ -466,6 +467,7 @@ class ModelAttributes(object):
     material: Material = dtfield(None, doc="Material to be applied to this shape.")
     material_map: MaterialMap = dtfield(None, doc="Material map for the shape.")
     part: Part = dtfield(None, doc="Part to be applied to this shape.")
+    component: Component = dtfield(None, doc="The component that this shape belongs to.")
 
     def _merge_of(self, attr, other) -> object:
         return getattr(other, attr) or getattr(self, attr)
@@ -553,6 +555,9 @@ class ModelAttributes(object):
 
     def with_part(self, part: Part) -> "ModelAttributes":
         return self._with(part=part)
+
+    def with_component(self, component: Union[Component, str]) -> "ModelAttributes":
+        return self._with(component=Component(component) if isinstance(component, str) else component)
 
     def fill_dict(self, out_dict, field_names=("fn", "fs", "fa")) -> Dict[str, object]:
         for field_name in field_names:
@@ -741,6 +746,15 @@ class NamedShapeBase(object):
 
     def part(self, part: Part) -> 'NamedShapeBase':
         return self._with(attributes=self.get_attributes_or_default().with_part(part))
+
+    def component(self, component: Union[Component, str]) -> 'NamedShapeBase':
+        """Labels the shape, and everything in it, as one component of the model.
+
+        Takes a Component, or just its id. A component can't contain another one,
+        and labels are lost when the shape is used as a hole. Exported 3MF and GLB
+        files store the labels.
+        """
+        return self._with(attributes=self.get_attributes_or_default().with_component(component))
 
 
 class NamedShape(NamedShapeBase):
@@ -1039,6 +1053,7 @@ class ExampleParams:
     anchors: tuple = ()
     base_anchor: AnchorArgs = surface_args()
     description: str = None
+    ontology: Ontology = None  # Relates the example's components, in 3MF and GLB files.
 
     def args_str(self):
         return f"(*{self.shape_args[0]!r}, **{self.shape_args[1]!r})"
@@ -1050,6 +1065,7 @@ class Shape(ShapeNamer, ShapeMaker):
     EXAMPLE_VERSION = None
     EXAMPLE_ANCHORS = ()
     EXAMPLE_SHAPE_ARGS = args()
+    EXAMPLE_ONTOLOGY = None
     EXAMPLES_EXTENDED = frozendict()
 
     def __init__(self):
@@ -1121,7 +1137,7 @@ class Shape(ShapeNamer, ShapeMaker):
 
     @classmethod
     def get_default_example_params(cls):
-        return ExampleParams(cls.EXAMPLE_SHAPE_ARGS, cls.EXAMPLE_ANCHORS)
+        return ExampleParams(cls.EXAMPLE_SHAPE_ARGS, cls.EXAMPLE_ANCHORS, ontology=cls.EXAMPLE_ONTOLOGY)
 
     def get_example_version(self):
         return self.EXAMPLE_VERSION
@@ -1135,11 +1151,14 @@ class Shape(ShapeNamer, ShapeMaker):
         return cls.EXAMPLES_EXTENDED[name]
 
     @classmethod
-    def example(cls, name="default") -> tuple['Maker', 'Shape']:
+    def get_example_params(cls, name="default") -> ExampleParams:
         if name == "default":
-            example_params = cls.get_default_example_params()
-        else:
-            example_params = cls.get_extended_example_params(name)
+            return cls.get_default_example_params()
+        return cls.get_extended_example_params(name)
+
+    @classmethod
+    def example(cls, name="default") -> tuple['Maker', 'Shape']:
+        example_params = cls.get_example_params(name)
 
         try:
             entryname = f"{cls.__name__}{example_params.args_str()}"  # noqa: F841
@@ -2669,7 +2688,8 @@ def render_examples(
                     maker, shape = clz.example(e)
                     name = nameof(e, shape.get_example_version())
                     result : renderer.RenderResult = renderer.render(
-                        maker, initial_frame=None, initial_attrs=render_options.render_attributes
+                        maker, initial_frame=None, initial_attrs=render_options.render_attributes,
+                        ontology=clz.get_example_params(e).ontology
                     )
 
                     consumer(result.rendered_shape, clz, name, e)

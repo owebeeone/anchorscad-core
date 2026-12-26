@@ -240,11 +240,16 @@ class BaseOutline(ad.CompositeShape):
                 tuple(
                     cls.mount_hole_anchor_spec(i)
                       for i in range(len(cls.HOLE_POSITIONS))
-                ) + cls.make_access_anchors(cls.ALL_ACCESS_ITEMS))
+                ) + cls.make_access_anchors(cls.ALL_ACCESS_ITEMS),
+                ontology=cls.EXAMPLE_ONTOLOGY)
+
+    def finish(self, name, shape):
+        '''Override this to set the material or component of the board or an item on it.'''
+        return shape
 
     def build(self) -> ad.Maker:
         board_shape = self.box_node()
-        maker = board_shape.solid('board').at('face_centre', 'top')
+        maker = self.finish('board', board_shape.solid('board')).at('face_centre', 'top')
 
         params = ad.non_defaults_dict_include(self, include=('fn', 'fa', 'fs'))
 
@@ -261,7 +266,7 @@ class BaseOutline(ad.CompositeShape):
             for name, model, xform in outline_layout.accessor_specs:
                 shape = model.create(params)
                 maker.add_at(
-                    shape.solid(name).colour(model.colour).at(
+                    self.finish(name, shape.solid(name).colour(model.colour)).at(
                         args=model.anchor1, post=translate(model.offset)),
                     args=outline_layout.main_anchor.args, post=xform * ROTY_180
                     )
