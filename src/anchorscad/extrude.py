@@ -17,6 +17,7 @@ from datatrees import datatree, dtfield
 from dataclasses import replace
 import anchorscad_lib.linear as l
 from anchorscad import path_mesh as _path_mesh
+from anchorscad import _analytic_extrude
 from anchorscad.path_utils import remove_colinear_points
 from anchorscad.polyhedron_from_planes import (
     EmptyPolyhedron,
@@ -419,6 +420,10 @@ class OpBase(ABC):
         repr=False,
         compare=False)
     
+    @property
+    def _analytic_curve(self):
+        return _analytic_extrude.curve_for(self)
+
     def _as_non_defaults_dict(self):
         return dict((k, getattr(self, k)) 
                     for k in core.annotation_keys(self) 
@@ -1630,6 +1635,12 @@ class PathBuilderPrimitives(ABC):
                 map_builder.append(self, point, count, t)
     
         def direction(self, t):
+            if 0 <= t <= 1:
+                curve = self._analytic_curve
+                if curve is not None:
+                    _, derivative = curve.evaluate(t, direction="derivative")
+                    if _vlen2(derivative) > EPSILON**2:
+                        return derivative
             return -self.spline.derivative(t)
         
         def direction_normalized(self, t):
@@ -1649,6 +1660,9 @@ class PathBuilderPrimitives(ABC):
                 return self.direction(0) * t + self.prev_op.lastPosition()
             elif t > 1:
                 return self.direction(1) * (t - 1) + self.lastPosition()
+            curve = self._analytic_curve
+            if curve is not None:
+                return curve.evaluate(t)
             return self.spline.evaluate(t)
         
         def transform(self, m: l.GMatrix):
@@ -1823,6 +1837,9 @@ class PathBuilderPrimitives(ABC):
                 return self.direction(0) * t + self.prev_op.lastPosition()
             elif t > 1:
                 return self.direction(1) * (t - 1) + self.end_point
+            curve = self._analytic_curve
+            if curve is not None:
+                return curve.evaluate(t)
             return self.arcto.evaluate(t)
         
         def transform(self, m):
@@ -2660,18 +2677,25 @@ def _factory_samples(shape, attrs):
     return values
 
 
-def _factory_mesh(shape, renderer, rotational):
+def _factory_sections(shape, attrs):
+    for r in _factory_samples(shape, attrs):
+        position, path = _factory_layer(shape.path, r)
+        yield r, position, path, shape.path.boundaries(r)
+
+
+def _factory_mesh(shape, renderer, rotational, sections=None):
     attrs = renderer.get_current_attributes()
     path_attrs = shape.select_path_attrs(renderer) if rotational else shape.get_path_attributes(renderer)
     rings, positions, boundaries = [], [], []
-    for r in _factory_samples(shape, attrs):
-        position, path = _factory_layer(shape.path, r)
+    if sections is None:
+        sections = _factory_sections(shape, attrs)
+    for _, position, path, selectors in sections:
         contours = path._contours(path_attrs)
         if len(contours) != 1:
             raise ValueError("Factory layers require a single outline")
         rings.append(_profile_ring(contours[0], position))
         positions.append(position)
-        boundaries.append(_factory_boundaries(path, rings[-1], shape.path.boundaries(r)))
+        boundaries.append(_factory_boundaries(path, rings[-1], selectors))
         renderer.add_path(path)
 
     extent = shape.angle if rotational else shape.h
@@ -2992,6 +3016,16 @@ def _surface_axes(origin, du, dv, orientation):
 
 
 class ExtrudedShape(core.Shape):
+
+    def _add_analytic_extrusion(self, renderer, *, rotational):
+        result = _analytic_extrude.extrusion_model(self, renderer, rotational=rotational)
+        if result is None:
+            return False
+        model, paths = result
+        for path in paths:
+            renderer.add_path(path)
+        renderer.add(model)
+        return True
 
     def _has_layers(self):
         return isinstance(self.path, PathFactory) or self.profile is not None
@@ -3883,6 +3917,8 @@ class LinearExtrude(ExtrudedShape):
             for i in range(1, slices + 1))
 
     def render_as_polyhedron(self, renderer):
+        if not self.cut_planes and self._add_analytic_extrusion(renderer, rotational=False):
+            return renderer
         if self._has_layers():
             points, faces = self._layer_geometry(renderer, rotational=False)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
@@ -4400,6 +4436,8 @@ class RotateExtrude(ExtrudedShape):
             for i in range(1, segments + 1))
         
     def render_as_polyhedron(self, renderer):
+        if self._add_analytic_extrusion(renderer, rotational=True):
+            return renderer
         if self._has_layers():
             points, faces = self._layer_geometry(renderer, rotational=True)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
