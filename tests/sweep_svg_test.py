@@ -109,3 +109,57 @@ def test_factory_uses_rendered_sections_without_resampling(kind, extent, tmp_pat
     html = out.read_text()
     assert '"kind":"Factory"' in html and 'path_factory_test.py' in html
     assert factory.evaluated == before
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "profile", "factory"])
+def test_runner_website_document(mode, tmp_path, monkeypatch):
+    import json
+    from anchorscad.runner import anchorscad_runner as runner
+    from tests.path_factory_test import Square
+
+    monkeypatch.setattr(Segment, "curr_idx", 0)
+    monkeypatch.setattr(runner.ExampleRunner, "set_source_repo", lambda *_: None)
+    args = runner.AnchorScadRunner(["models"]).argp
+    writer = runner.ExampleRunner(str(tmp_path), "models", args.out_file_format, args)
+    profile = None
+    if mode == "profile":
+        profile = (ad.PathBuilder().move((0, 0)).line((1, 5), "rise")
+                   .line((.5, 5), "ledge").line((0, 8), "lip").build())
+    path = Square() if mode == "factory" else outline()
+    result = render(ad.LinearExtrude(path, profile=profile).solid("sample").at())
+    result.build_mesh()
+    writer.paths_file_writer(result.paths, Square, mode, mode)
+    entry, _ = writer.get_example_record(Square, mode)
+    assert entry.path_json_file == entry.path_html_file.removesuffix(".html") + ".json"
+    assert entry.to_dict()["path_json_file"] == entry.path_json_file
+    html = (tmp_path / entry.path_html_file).read_text()
+    doc = json.loads((tmp_path / entry.path_json_file).read_text())
+    assert doc["schemaVersion"] == 1 and doc["htmlPath"] == entry.path_html_file
+    assert doc["sweepWarnings"] == []
+    assert doc["width"] > 0 and doc["height"] > 0
+    assert doc["matrix"] == doc["pathMatrices"]["path0"]
+    assert set(doc["pathMatrices"]) == set(doc["imageMeta"]["path_items"])
+    for key, variable in [("imageMeta", "image_metadata"), ("segmentMeta", "segment_metadata")]:
+        assert doc[key] == json.JSONDecoder().raw_decode(html.split("let " + variable + " = ", 1)[1])[0]
+    assert doc["segmentMeta"]["segdict"]
+    if mode == "ordinary":
+        assert doc["sweeps"] == []
+        return
+    embedded = json.JSONDecoder().raw_decode(html.split("const sweeps = ", 1)[1])[0]
+    group, = doc["sweeps"]
+    assert group["kind"].lower() == mode
+    assert all(layer["pathId"] in doc["pathMatrices"] for layer in group["layers"])
+    for layer, original in zip(group["layers"], embedded[0]["layers"], strict=True):
+        assert layer["position"] == original["position"]
+        for ring, other in zip(layer["rings"], original["rings"], strict=True):
+            assert [p["command"] for p in ring] == [p["command"] for p in other]
+            for piece in ring:
+                for source in piece["sources"]:
+                    assert not source["file"].startswith("/") and source["line"] > 0
+    if mode == "profile":
+        assert group["profilePathId"] == "path1"
+        assert group["layers"][1]["driver"]["name"] == "ledge"
+        assert group["layers"][1]["profilePoint"] == [1, -5]
+    else:
+        assert [layer["parameter"] for layer in group["layers"]] == [0, .25, 1]
+        assert len(set(layer["pathId"] for layer in group["layers"])) == 1

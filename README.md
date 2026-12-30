@@ -271,16 +271,10 @@ Core imports curve, anchor and factory types exclusively through
 `pythonopenscad.path`. Python OpenSCAD selects the implementation and
 reports sweep support through `path.supports_extrusion()`.
 
-Factory and offset-profile meshes require Python OpenSCAD with analytic
-`path=` support, pythonopenscad-path with factory sampling, and
-pythonopenscad-lofter with `loft_solid`. The minimum Python OpenSCAD version
-in the package metadata alone does not guarantee these APIs. From a directory
-containing compatible local checkouts, install them in the Core environment
-with the following command.
-
-```sh
-python -m pip install -e ./pythonopenscad-path -e ./pythonopenscad-lofter -e ./pythonopenscad -e ./anchorscad-core
-```
+Core requires Python OpenSCAD 3.0.1 or later for the preview buffer fix.
+Python OpenSCAD bundles compatible versions of Path and Lofter. Installing
+Core brings in both through Python OpenSCAD, including support for factories
+and offset profiles.
 
 Python OpenSCAD builds these sweeps and compatible constant-section
 polyhedron sweeps. Existing AnchorSCAD builders and anchors keep their
@@ -291,10 +285,7 @@ when Path supports provenance. The Paths document still records the original
 operations, their call sites, and the graph locations where the outlines are used.
 
 Core retains construction constraints, per-operation sampling counts,
-open-curve extrema queries, and its endpoint conventions. For ordinary
-paths without standalone Path, Core can use Python OpenSCAD's bundled
-curve evaluators. Older installations and non-planar spline callers keep
-compatibility evaluation.
+open-curve extrema queries, and its endpoint conventions. Non-planar spline callers keep compatibility evaluation.
 
 Extrusion edge and azimuth anchors use analytic Path frames on supported
 outlines. A factory anchor evaluates its outline at the requested parameter,
@@ -343,6 +334,30 @@ assigning a speculative source. **Download SVG** saves the selected contour.
 
 Run `python tools/sweep_preview.py` from an editable installation to generate
 `build/sections.html` with a profiled crown and a rotational factory.
+
+### Website path data
+
+Runner writes `*.paths.json` alongside `*.paths.html` and records its relative
+location in `path_json_file` in the gallery index. The preview script also writes
+`build/sections.paths.json`. A viewer can read the JSON directly.
+
+- `schemaVersion` is 1. The existing viewer fields are `htmlPath`, `width`,
+  `height`, `matrix` (first SVG), `imageMeta.path_items` and `segmentMeta.segdict`.
+  `pathMatrices` gives the six SVG transform coefficients per original path ID.
+- `sweeps` contains each extrusion use with its name, kind, rotary flag, SVG
+  view box (`view`), fit target in mm (`tolerance`) and ordered `layers`.
+  Each layer has an original `pathId`, position (mm or degrees), total offset
+  in mm and local `rings`. Factory layers include `parameter`. Keep array order
+  even for repeated paths, ledges or decreasing position.
+- Draw each ring with `M` plus its first piece's `start`, all piece `command`
+  strings and `Z`. Coordinates already use SVG Y-down orientation. Group pieces
+  by their ordered `ids` within a sweep. `sources` lists the original name,
+  normalized file and line for each source, including both sides of a join.
+- Profile sweeps link to `profilePathId`. Each `profile` entry has a `key` and
+  SVG path `d`. Highlight the key matching the layer's `driverId`, show its
+  `driver` source and place the marker at `profilePoint` (profile offset before
+  adding any base offset, negated sweep position). No placement transform is
+  needed. `sweepWarnings` lists any unavailable sweeps.
 
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the

@@ -3769,7 +3769,8 @@ class RotateExtrude(ExtrudedShape):
                     .build(),
                 angle=120,
                 fn=80,
-                #use_polyhedrons=False
+                # Single-point axis contact requires the polygon sweep.
+                use_polyhedrons=False,
                 ),
             anchors=(
                 core.surface_args('linear1', 0.5, 0),
@@ -3803,7 +3804,8 @@ class RotateExtrude(ExtrudedShape):
                     .build(),
                 angle=120,
                 fn=80,
-                #use_polyhedrons=False
+                # Single-point axis contact requires the polygon sweep.
+                use_polyhedrons=False,
                 ),
             anchors=(
                 core.surface_args('linear1', 0.5, 0),

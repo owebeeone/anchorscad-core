@@ -19,6 +19,8 @@ class Sweep:
     name: str = ""
     constant: object = None
     profile_path: object = None
+    outline_path: object = None
+    originals: dict = field(default_factory=dict)
     layers: dict = field(default_factory=dict)
     operations: dict = field(default_factory=dict)
     drivers: dict = field(default_factory=dict)
@@ -204,20 +206,31 @@ def diagram(sweep):
                 profile=[dict(key=k, d=_profile_command(op.curve)) for k, op in sweep.drivers.items()])
 
 
-def inspector(sweeps, output_dir=None):
-    """One unavailable section must not suppress the original SVG document."""
-    from .svg_renderer import normalize_path
-
+def sweep_data(paths):
+    """Connect source outlines to the same path IDs the legacy viewer uses."""
+    path_ids = {path: f"path{i}" for i, path in enumerate(paths)}
     diagrams = []
     warnings = []
-    for sweep in sweeps:
+    for sweep in getattr(paths, "sweeps", ()):
         try:
-            diagrams.append(diagram(sweep))
+            group = diagram(sweep)
         except (ValueError, ImportError) as error:
-            warnings.append(f"<p>{escape(sweep.name)} · Sections unavailable. {escape(str(error))}</p>")
-    notice = "".join(warnings)
-    if not diagrams:
-        return notice
+            warnings.append(dict(name=sweep.name, message=str(error)))
+            continue
+        if sweep.profile_path is not None:
+            group["profilePathId"] = path_ids[sweep.profile_path]
+        for layer in group["layers"]:
+            if sweep.originals:
+                original = sweep.originals[layer["parameter"]]
+            else:
+                original = sweep.outline_path if sweep.outline_path is not None else sweep.constant
+            layer["pathId"] = path_ids[original]
+        diagrams.append(group)
+    return diagrams, warnings
+
+
+def encoded_sweeps(diagrams, output_dir=None):
+    from .svg_renderer import normalize_path
 
     # Keep machine-specific roots out of the exported path data. Local HTML
     # can resolve relative source locations against its own file URL.
@@ -236,7 +249,17 @@ def inspector(sweeps, output_dir=None):
             return [encode(item) for item in value]
         return value
 
-    data = json.dumps(encode(diagrams), separators=(",", ":"),
+    return encode(diagrams)
+
+
+def inspector(payload, output_dir=None):
+    """One unavailable section must not suppress the original SVG document."""
+    diagrams, warnings = payload
+    notice = "".join(f"<p>{escape(w['name'])} · Sections unavailable. {escape(w['message'])}</p>"
+                     for w in warnings)
+    if not diagrams:
+        return notice
+    data = json.dumps(encoded_sweeps(diagrams, output_dir), separators=(",", ":"),
                       default=lambda value: value.tolist(), allow_nan=False)
     template = Path(__file__).with_name("_sweep_svg.html").read_text(encoding="utf-8")
     return notice + template.replace("/*SWEEPS*/", data.replace("<", r"\u003c"))

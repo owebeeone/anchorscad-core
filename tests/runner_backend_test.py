@@ -160,3 +160,20 @@ def test_examples_write_glb_with_their_ontology(tmp_path, monkeypatch):
         found[name] = json.loads(data[20:20 + int.from_bytes(data[12:16], 'little')])['scenes'][0]['extras']['anchorscad']
     assert found['default']['ontology']['edges'] == [['r1', 'resistor']]
     assert 'ontology' not in found['plain']
+
+
+def test_scad_comparison_keeps_scientific_notation():
+    from anchorscad.runner.compare_generated import compare_scad_lines
+    assert compare_scad_lines(["[0.0, 100, -0.25]"], ["[-7.85e-17, 1E+2, -2.5e-1]"]) is None
+    assert compare_scad_lines(["[0.0]"], ["[1e-4]"]) is not None
+
+
+@pytest.mark.parametrize("name", ["example4", "example7"])
+def test_point_contact_rotation_examples(name):
+    import anchorscad as ad
+    from anchorscad.renderer import render
+
+    args, kwargs = ad.RotateExtrude.get_example_params(name).shape_args
+    result = render(ad.RotateExtrude(*args, **kwargs).solid(name).at())
+    result.build_mesh()
+    assert result.rendered_shape_mesh.get_solid_manifold().volume() > 0

@@ -345,7 +345,7 @@ class ExampleRunner:
         graph.write(full_graph_path, example_name)
 
     def paths_file_writer(self, paths_dict, clz, example_name, base_example_name):
-        '''Render all the paths used in the shape to an html file.'''
+        '''Write the standalone inspector and the website path data.'''
         if not paths_dict:
             return  # No paths to render, get out quickly.
 
@@ -353,9 +353,14 @@ class ExampleRunner:
             clz, example_name, base_example_name, 'paths.html'
         )
 
-        runner_example.path_html_file = rel_pathhtml_filename
+        rel_json, _, full_json = self.gen_filenames_and_runner(
+            clz, example_name, base_example_name, 'paths.json'
+        )
         html_renderer = HtmlRenderer(paths_dict.paths)
         html_renderer.write(full_pathhtml_path)
+        html_renderer.write_json(full_json, html_path=rel_pathhtml_filename)
+        runner_example.path_html_file = rel_pathhtml_filename
+        runner_example.path_json_file = rel_json
 
     def injected_fields_writer(self, clz, example_name, base_example_name):
         '''Describe the mapping of injected fields to the source class or functions.'''

@@ -1,5 +1,13 @@
 # Release notes
 
+## 1.0.0
+
+- Linear and rotational extrusions support offset profiles and path factories. Named anchors use analytic frames and can address positions between layers.
+- Inspect profile and factory sections in the path HTML, including the driving profile and original drawing calls. Runner also writes a companion JSON document for the gallery.
+- Request GLB with `--gen-glb` on the Manifold backend to preserve component metadata, colours and smooth and sharp shading.
+- Installation requires Python OpenSCAD 3.0.1 or later and AnchorSCAD Linear 0.2 or later. Replace the retired LinearFlexExtrude with LinearExtrude and a profile. The point-contact rotation examples use the polygon route because the analytic backend requires an edge along the axis.
+- The add-between placement helper places each named end at its corresponding target. Check models that compensated for reversed ends.
+
 ## 0.4.0
 
 - Core now owns the models previously duplicated in AnchorSCAD. The cases and homewares namespaces also accept models from separate editable checkouts. When upgrading an installation with overlapping copies, remove the old models package before reinstalling Core.

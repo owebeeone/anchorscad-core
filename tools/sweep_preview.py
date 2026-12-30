@@ -46,4 +46,6 @@ if __name__ == "__main__":
             paths.update(result.paths.paths)
             paths.sweeps.extend(result.paths.paths.sweeps)
     Path("build").mkdir(exist_ok=True)
-    HtmlRenderer(paths).write("build/sections.html")
+    renderer = HtmlRenderer(paths)
+    renderer.write("build/sections.html")
+    renderer.write_json("build/sections.paths.json", html_path="sections.html")

@@ -6,11 +6,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anchorscad-core"
-version = "0.4.1"
+version = "1.0.0"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
 ]
-description = "Parametric 3D modelling in Python with anchors, direct STL and multi-material 3MF export, PNG previews and OpenSCAD source generation."
+description = "Parametric 3D modelling in Python with anchors, direct GLB, STL and multi-material 3MF export, PNG previews and OpenSCAD source generation."
 readme = "README.md"
 requires-python = ">=3.10"
 classifiers = [
@@ -24,7 +24,7 @@ dependencies = [
     "anchorscad-linear>=0.2.0",
     "datatrees>=0.3.1",
     "xdatatrees>=0.1.0",
-    "pythonopenscad>=2.4.0",
+    "pythonopenscad>=3.0.1",
     "frozendict",
     "dataclasses_json",
     "debugpy",

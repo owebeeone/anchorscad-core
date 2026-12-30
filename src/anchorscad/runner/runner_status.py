@@ -150,6 +150,7 @@ class RunnerExampleResults(object):
     graph_svg_dot_file: Optional[str]=None # The graphviz .svg file for the model.
     graph_svg_file: Optional[str]=None
     path_html_file: Optional[str]=None # The HTML file for the 2D extrusion paths
+    path_json_file: Optional[str]=None # Website geometry and sweep data
     shape_pickle_file: Optional[str]=None # The pickled shape object.
     injected_fields_html_file: Optional[str]=None # The datatree field provenance HTML file.
     parts_model_files: dict[str, RunnerExamplePartResults]=field(

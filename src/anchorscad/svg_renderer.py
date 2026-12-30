@@ -10,9 +10,10 @@ import anchorscad_lib.linear as l
 import datatrees as dt
 from dataclasses_json import dataclass_json, config
 from dataclasses import dataclass
+import json
 import os
 import sys
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 
 LIST_3_FLOAT_0 = l.list_of(l.strict_float, len_min_max=(3, 3), fill_to_min=0.0)
@@ -1228,6 +1229,7 @@ class HtmlRenderer:
     all_segments: Segments=dt.field(default_factory=Segments)
     
     def __post_init__(self):
+        self._matrices = {}
         for i, (path, anchors) in enumerate(self.paths_dict.items()):
             path_id = f'path{i}'
             div_id = f'div{i}'
@@ -1243,6 +1245,8 @@ class HtmlRenderer:
         svg_renderer = self.svg_renderer_node(
             **style, path=path, svg_class='svg_path', path_id=path_id, all_segments=self.all_segments)
         
+        m = svg_renderer.model_transform.L
+        self._matrices[path_id] = [float(m[row][column]) for column in (0, 1, 3) for row in (0, 1)]
         svg_str = svg_renderer.to_svg_string()
         
         return f'''    <div class="svg-path" id="{div_id}">
@@ -1255,6 +1259,27 @@ class HtmlRenderer:
       </div>
     </div>'''
     
+    @cached_property
+    def _sweep_data(self):
+        # Both documents must use the same fitted curves and factory schedule.
+        from ._sweep_svg import sweep_data
+        return sweep_data(self.paths_dict)
+
+    def write_json(self, filename, *, html_path):
+        """Write the website's path document without scraping the generated HTML."""
+        from ._sweep_svg import encoded_sweeps
+        diagrams, warnings = self._sweep_data
+        width, height = self.target_image_size
+        document = dict(
+            schemaVersion=1, htmlPath=str(html_path), width=float(width), height=float(height),
+            matrix=self._matrices.get("path0"), pathMatrices=self._matrices,
+            imageMeta=self.metadata_collection.to_dict(encode_json=True),
+            segmentMeta=self.all_segments.to_dict(encode_json=True),
+            sweeps=encoded_sweeps(diagrams), sweepWarnings=warnings)
+        with open(filename, "w", encoding="utf-8") as fp:
+            json.dump(document, fp, separators=(",", ":"), allow_nan=False,
+                      default=lambda value: value.tolist())
+
     def create_html(self, name='AnchorScad Paths', *, output_dir=None):
         '''Create the html page.'''
         svg_divs = '\n'.join(self.svg_divs)
@@ -1265,7 +1290,7 @@ class HtmlRenderer:
         content = "\n</body>"
         if sweeps:
             from ._sweep_svg import inspector
-            content = (inspector(sweeps, output_dir) + '<details id="original-paths">'
+            content = (inspector(self._sweep_data, output_dir) + '<details id="original-paths">'
                        '<summary>Original paths and construction geometry</summary>')
         return HTML_TEMPLATE.format(
             inspector=content,

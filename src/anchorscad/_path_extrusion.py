@@ -181,6 +181,7 @@ def _factory(shape, renderer, native, schedule, path_fn, sweep):
                 layer, original, _, operations = self._read(r)
                 recorder(original)
                 sweep.layers[r] = (layer.position, layer.outline, operations)
+                sweep.originals[r] = original
                 self.recorded.add(r)
 
         def samples(self):
@@ -261,6 +262,7 @@ def path_extrusion(shape, renderer, *, rotational):
             raise UnsupportedSweep("The outline requires per-operation tessellation")
         options["path"] = _outline(shape.path, native, line_attrs=outline_attrs)[0]
     if "profile" in options:
+        sweep.outline_path = shape.path
         sweep.profile_path = shape.profile
         sweep.settings = dict(options, extent=angle if rotational else shape.h,
                               twist=None if rotational else shape.twist,

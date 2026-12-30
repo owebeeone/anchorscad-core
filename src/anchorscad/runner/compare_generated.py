@@ -149,7 +149,9 @@ class DirectoryDiffResults:
     
 def tokenize(text):
     """Tokenize the input text into a list of tokens."""
-    token_pattern = re.compile(r'(\s+|[A-Za-z_]\w*|[-+]?\d*\.\d+|\d+|[-+]?\d*\.\d+[eE][-+]?\d+|[-+]?\d+[eE][-+]?\d+|\".*?\"|[^\s\w])')
+    # Consume an optional exponent with its mantissa before comparing floats.
+    token_pattern = re.compile(
+        r'(\s+|[A-Za-z_]\w*|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?|".*?"|[^\s\w])')
     return token_pattern.findall(text)
 
 def is_float(token):
