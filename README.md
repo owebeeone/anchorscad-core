@@ -151,6 +151,25 @@ for the outline. Twist `slices` and angular resolution add samples between
 profile points. Increase resolution for fast changes to avoid intersecting
 side faces.
 
+### Reusing a bevel profile
+
+`BevelledProfile` builds an open path for the `profile` argument. Each end
+can be square (zero radius), chamfered, or rounded. The following box has a
+3 mm base chamfer and a 4 mm round at the top.
+
+```python
+from anchorscad_models.basic.bevelled_profile import BevelledProfile
+from anchorscad_models.basic.box_side_bevels import BoxSideBevels
+
+profile = BevelledProfile(h=20, r_base=3, chamfer_base=True, r_top=4).build()
+box = BoxSideBevels((50, 30, 20), bevel_radius=6, profile=profile, fn=24)
+```
+
+For a full quarter circle, set the corresponding slope to zero. The base
+slope defaults to 30 degrees and the top to zero. A positive slope adds a
+straight tangent between the rounded edge and the end face. The radii must
+fit within the height. The gallery example is `BoxSideBevels.bevelled_profile`.
+
 ### Anchoring to two named segments
 
 Pass `profile=(segment, t)` to a named outline anchor or to `edge`. These points

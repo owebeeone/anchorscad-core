@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 import anchorscad as ad
 import anchorscad.extrude as e
+from anchorscad_models.basic.bevelled_profile import BevelledProfile
 import numpy as np
 
 EPSILON = 1.e-10
@@ -43,6 +44,12 @@ class BoxSideBevels(ad.CompositeShape):
              ad.inner_args('centre'),)
         
     EXAMPLES_EXTENDED={
+        'bevelled_profile': ad.ExampleParams(
+            description='A chamfered base and rounded top on a rounded rectangle.',
+            shape_args=ad.args([50., 30., 20.], bevel_radius=6, fn=24,
+                               profile=BevelledProfile(h=20, r_base=3, r_top=4,
+                                                       chamfer_base=True).build()),
+            anchors=()),
         'show_cage': ad.ExampleParams(
             shape_args=ad.args([50., 30., 20.], 8,
                                 cage_hide_cage=False,
