@@ -94,7 +94,10 @@ def test_exact_derivative_and_azimuth_between_samples(key):
     assert solid.volume() > 0
     if key == 'torus':
         assert solid.genus() == 1
-        assert solid.num_vert() == 24 * 16 * 64
+        # The analytic backend may refine the factory schedule. Every
+        # requested section remains and the finished solid retains its volume.
+        assert solid.num_vert() >= 24 * 16 * 64
+        assert solid.volume() == pytest.approx(2 * np.pi**2 * 36 * 100.5, rel=.005)
 
     def frame(t, r):
         return shape.at('top', t, r=r).A
@@ -120,8 +123,8 @@ def test_unique_parameter_on_a_ledge():
             return min(4*r, 1) + max(4*r - 3, 0), path
 
         def derivative(self, r, name, t):
-            assert name == 'right'
-            return -1, 1 - 2*t, 0 if .25 < r < .75 else 4
+            xy = {"front": (1 - 2*t, 1), "right": (-1, 1 - 2*t), "back": (-1 + 2*t, -1)}
+            return (*xy[name], 0 if .25 < r < .75 else 4)
 
     part = ad.LinearExtrude(Ledge(schedule=(0, .25, .75, 1)))
     assert solid_for(part).volume() > 0

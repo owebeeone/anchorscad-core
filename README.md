@@ -247,6 +247,38 @@ varies from 45 to 55 mm, scaling its arc
 resolution from 65 to 79 edges. The bead keeps 33 edges. Its section
 approximates a round bead using the local tube radius at each slice.
 
+### Using the analytic extrusion backend
+
+With current local checkouts of Python OpenSCAD, pythonopenscad-path and
+pythonopenscad-lofter installed, AnchorSCAD sends factory sweeps,
+offset-profile sweeps, and compatible constant-section polyhedron sweeps
+to Python OpenSCAD. Existing AnchorSCAD builders and anchors keep their
+interfaces. The adapter translates lines, circular arcs, and quadratic and
+cubic Béziers. The Paths document still records the original operations,
+their call sites, and the graph locations where the outlines are used.
+
+Extrusion edge and azimuth anchors use analytic Path frames on supported
+outlines. A factory anchor evaluates its outline at the requested parameter,
+even between rendered layers. Profile anchors can select an exact named
+curve parameter or a unique physical height or angle. On a ledge or an
+undercut with multiple branches, select the profile segment and parameter.
+Core still handles 3D placement and legacy anchor conventions, including
+extrapolation and explicit tangent overrides.
+
+Factories retain their requested sections. Python OpenSCAD can add sections
+for angular or chord error, so a refined mesh can have more vertices than a
+mesh built only from the requested schedule. Its normal calculation can
+query named segments beyond those used by explicit AnchorSCAD anchors.
+Supply a derivative where available. A missing derivative can be signaled
+with `KeyError` or `NotImplementedError`, and that corner uses a face normal.
+Direct preview and GLB use the supplied corner normals, including separate
+normals on the two sides of a crease.
+
+The compatibility mesh route is still used with installations that lack
+the analytic APIs and for legacy inputs outside the adapter's coverage,
+such as contour trimming and collapsed constant-section scales. The
+browser viewer's formats are independent of this geometry handoff.
+
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the
 

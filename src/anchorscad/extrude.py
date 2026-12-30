@@ -3000,6 +3000,14 @@ class ExtrudedShape(core.Shape):
         build = _factory_mesh if isinstance(self.path, PathFactory) else _profile_mesh
         return build(self, renderer, rotational)
 
+    def _backend_path_extrusion(self, renderer, rotational):
+        from ._path_extrusion import UnsupportedSweep, path_extrusion
+
+        try:
+            return path_extrusion(self, renderer, rotational=rotational)
+        except UnsupportedSweep:
+            return None
+
     def _anchor_path(self, r=None):
         if isinstance(self.path, PathFactory):
             return _factory_layer(self.path, 0 if r is None else r)[1]
@@ -3040,6 +3048,21 @@ class ExtrudedShape(core.Shape):
             raise ValueError("Ambiguous factory position. Select a layer with r")
         return matches[0]
 
+    def _planar_anchor(self, op, t, apply_offset):
+        from ._path_extrusion import anchor_frame
+
+        frame = anchor_frame(self.path, op, t, distance=op.get_offset() if apply_offset else 0.)
+        if frame is not None:
+            return frame[0], frame[1]
+        return op.position(t, apply_offset=apply_offset), op.direction_normalized(np.clip(t, 0, 1))
+
+    def _anchor_azimuth(self, r, name, angle, t_end, t_range):
+        from ._path_extrusion import anchor_azimuth
+
+        path = self._anchor_path(r)
+        roots = anchor_azimuth(path, name, angle, t_end, t_range)
+        return path.azimuth_t(name, angle, t_end, t_range) if roots is None else roots
+
     def _factory_parameters(self, name, t, r, position, profile, apply_offset):
         if profile is not None or not apply_offset:
             raise ValueError("Factory anchors use the supplied layer geometry and r")
@@ -3047,16 +3070,29 @@ class ExtrudedShape(core.Shape):
         position, path = _factory_layer(self.path, r)
         if isinstance(name, OpBase):
             name = name.name
-        _surface_segment(path, (name, t))
-        point, tangent = path.at_node_t(name, t)
+        from ._path_extrusion import anchor_frame
+
+        op, t = _surface_segment(path, (name, t))
+        frame = anchor_frame(path, op, t, distance=op.get_offset(), on_boundary=True)
+        if frame is None:
+            point, tangent = path.at_node_t(name, t)
+            attrs = core.EMPTY_ATTRS.with_fn(self.path_fn or self.fn or 10)
+            winding = np.sign(_area2(replace(path, reverse=False).points(attrs)))
+        else:
+            point, tangent, _, winding = frame
         derivative = np.asarray(self.path.derivative(r, name, t), dtype=float)
         if derivative.shape != (3,) or not np.isfinite(derivative).all():
             raise ValueError("Factory derivative must supply finite dx/dr, dy/dr and dposition/dr")
-        attrs = core.EMPTY_ATTRS.with_fn(self.path_fn or self.fn or 10)
-        winding = np.sign(_area2(replace(path, reverse=False).points(attrs)))
         return point, tangent, derivative[:2], position, derivative[2], winding
 
     def _offset_point(self, op, t, offset):
+        from ._path_extrusion import anchor_frame
+
+        frame = anchor_frame(self.path, op, t, distance=op.get_offset() + offset,
+                             on_boundary=True, trim_line=True)
+        if frame is not None:
+            return frame
+
         # Operation tangents follow construction order, even for Path.reverse.
         attrs = core.EMPTY_ATTRS.with_fn(self.path_fn or self.fn or 10)
         winding = np.sign(_area2(replace(self.path, reverse=False).points(attrs)))
@@ -3071,18 +3107,31 @@ class ExtrudedShape(core.Shape):
         return op.base_position(t) + normal * distance, tangent, normal, winding
 
     def _profile_position(self, op, t, position):
-        offset, slope = _profile_at(_profile_samples(self, core.EMPTY_ATTRS), position)
+        from ._path_extrusion import open_profile_at_position
+
+        section = open_profile_at_position(self, position)
+        if section is None:
+            offset, slope = _profile_at(_profile_samples(self, core.EMPTY_ATTRS), position)
+            do, dp = slope, 1.
+        else:
+            offset, (do, dp) = section
         point, _, normal, _ = self._offset_point(op, t, offset)
-        return point, normal * slope
+        return point, normal * do, dp
 
     def _surface_parameters(self, op, t, profile):
         if self.profile is None:
             raise ValueError("The extrusion has no profile")
         if isinstance(op, PathBuilder._MoveTo) or not 0 <= t <= 1:
             raise ValueError("Expected an outline segment with parameter between 0 and 1")
+        from ._path_extrusion import open_profile_frame
+
         segment, u = _surface_segment(self.profile, profile)
-        offset, position = segment.base_position(u)
-        direction = segment.direction_normalized(u)
+        frame = open_profile_frame(self, segment, u)
+        if frame is None:
+            offset, position = segment.base_position(u)
+            direction = segment.direction_normalized(u)
+        else:
+            (offset, position), direction = frame
         if self.profile.reverse:
             direction = -direction
         do, dp = direction
@@ -3764,8 +3813,9 @@ class LinearExtrude(ExtrudedShape):
             renderer.add_path(self.profile)
         if not self.cut_planes:
             return self._render_body(renderer)
+        node = self._backend_path_extrusion(renderer, rotational=False) if self._has_layers() else None
         if self.cut_planes_debug:
-            return renderer.add(self._cut_polyhedron_model(renderer))
+            return renderer.add(self._cut_polyhedron_model(renderer, node))
         renderer.push(
             core.ModeShapeFrame.INTERSECT,
             l.IDENTITY,
@@ -3774,8 +3824,11 @@ class LinearExtrude(ExtrudedShape):
             self.__class__.__name__,
         )
         try:
-            renderer.add(self._cut_polyhedron_model(renderer))
-            return self._render_body(renderer)
+            renderer.add(self._cut_polyhedron_model(renderer, node))
+            if node is None:
+                return self._render_body(renderer)
+            renderer.add(node)
+            return renderer
         finally:
             renderer.pop()
 
@@ -3785,7 +3838,12 @@ class LinearExtrude(ExtrudedShape):
             return self.render_as_polyhedron(renderer)
         return self.render_as_linear_extrude(renderer)
 
-    def _extrusion_bbox_points(self, renderer) -> np.ndarray:
+    def _extrusion_bbox_points(self, renderer, node=None) -> np.ndarray:
+        if node is not None:
+            from pythonopenscad.m3dapi import M3dRenderer
+
+            manifold = node.renderObj(M3dRenderer()).get_solid_manifold()
+            return np.asarray(manifold.bounding_box()).reshape(2, 3)
         if self._has_layers():
             return self._layer_geometry(renderer, rotational=False)[0]
         polygons = self.path._contours(self.get_path_attributes(renderer))
@@ -3803,8 +3861,8 @@ class LinearExtrude(ExtrudedShape):
                     points.append(v.A[:3])
         return np.array(points, dtype=float)
 
-    def _bbox_cut_planes(self, renderer) -> tuple[l.GMatrix, ...]:
-        points = self._extrusion_bbox_points(renderer)
+    def _bbox_cut_planes(self, renderer, node=None) -> tuple[l.GMatrix, ...]:
+        points = self._extrusion_bbox_points(renderer, node)
         if not points.size:
             return ()
         min_pt = points.min(axis=0)
@@ -3832,8 +3890,8 @@ class LinearExtrude(ExtrudedShape):
         )
         return face_to_cut_plane(frame, z_outward=True)
 
-    def _cut_polyhedron_model(self, renderer):
-        planes = list(self._bbox_cut_planes(renderer))
+    def _cut_polyhedron_model(self, renderer, node=None):
+        planes = list(self._bbox_cut_planes(renderer, node))
         if not planes:
             return renderer.model.Union()
         for anchor in self.cut_planes:
@@ -3883,6 +3941,10 @@ class LinearExtrude(ExtrudedShape):
             for i in range(1, slices + 1))
 
     def render_as_polyhedron(self, renderer):
+        node = self._backend_path_extrusion(renderer, rotational=False)
+        if node is not None:
+            renderer.add(node)
+            return renderer
         if self._has_layers():
             points, faces = self._layer_geometry(renderer, rotational=False)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
@@ -3903,13 +3965,12 @@ class LinearExtrude(ExtrudedShape):
         if profile is not None:
             point, tangent, drift, h, dh, winding = self._surface_parameters(op, t, profile)
         else:
+            point, tangent = self._planar_anchor(op, t, apply_offset)
             if self.profile is not None and apply_offset:
-                point, drift = self._profile_position(op, t, h)
+                point, drift, dh = self._profile_position(op, t, h)
             else:
-                point = op.position(t, apply_offset=apply_offset)
-                drift = np.zeros(2)
-            tangent = op.direction_normalized(np.clip(t, 0, 1))
-            dh, winding = 1, np.sign(self.h)
+                drift, dh = np.zeros(2), 1.
+            winding = np.sign(self.h)
         return self._linear_frame(point, tangent, drift, h, dh, winding)
 
     def _linear_frame(self, point, tangent, drift, h, dh, winding):
@@ -3982,15 +4043,17 @@ class LinearExtrude(ExtrudedShape):
         if profile is not None or (align_twist and align_scale):
             return self._surface_frame(op, t, h, apply_offset, profile)
         normal_t = 0 if t < 0 else 1 if t > 1 else t
+        axis_point, plane_dir = self._planar_anchor(op, normal_t, apply_offset)
         if self.profile is not None and apply_offset:
-            local, _ = self._profile_position(op, t, h)
-            pos = self.to_3d_from_2d(local, h)
-            twist_vector = self.to_3d_from_2d(local, 0)
+            local, _, _ = self._profile_position(op, t, h)
+            axis_point = local
+        elif t != normal_t or (self.profile is None and not apply_offset and op.get_offset()):
+            local, _ = self._planar_anchor(op, t, apply_offset or self.profile is None)
         else:
-            pos = self.to_3d_from_2d(op.position(t, apply_offset=apply_offset or self.profile is None), h)
-            twist_vector = self.to_3d_from_2d(op.position(normal_t, apply_offset=apply_offset), 0)
+            local = axis_point
+        pos = self.to_3d_from_2d(local, h)
+        twist_vector = self.to_3d_from_2d(axis_point, 0)
         twist_radius = twist_vector.length()
-        plane_dir = op.direction_normalized(normal_t)
         x_direction = self.to_3d_from_2d([plane_dir[0], -plane_dir[1]])
         z_direction = self.eval_z_vector(1)
         y_direction = z_direction.cross3D(x_direction)
@@ -4098,7 +4161,7 @@ class LinearExtrude(ExtrudedShape):
                 raise ValueError("Use r alone to select the factory layer")
             r = self._factory_r(r, h + (rh or 0) * self.h)
             h, rh = 0, None
-        azimuth_t = self._anchor_path(r).azimuth_t(segment_name, az_angle, t_end, t_range)
+        azimuth_t = self._anchor_azimuth(r, segment_name, az_angle, t_end, t_range)
 
         if not azimuth_t or len(azimuth_t) < t_index + 1:
             params_str = f'az_angle={az_angle} t_index={t_index} t_end={t_end} t_range={t_range}'
@@ -4400,6 +4463,10 @@ class RotateExtrude(ExtrudedShape):
             for i in range(1, segments + 1))
         
     def render_as_polyhedron(self, renderer):
+        node = self._backend_path_extrusion(renderer, rotational=True)
+        if node is not None:
+            renderer.add(node)
+            return renderer
         if self._has_layers():
             points, faces = self._layer_geometry(renderer, rotational=True)
             renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
@@ -4487,8 +4554,15 @@ class RotateExtrude(ExtrudedShape):
             if angle.degrees() or ex_end or linear_compat or not apply_offset:
                 raise ValueError("Use profile alone to select the sweep position")
             return self._rotated_frame(*self._surface_parameters(op, t, profile))
-        normal = op.normal2d(t)
-        pos = op.position(t, apply_offset=apply_offset)
+        from ._path_extrusion import anchor_frame
+
+        frame = anchor_frame(self.path, op, t, distance=op.get_offset() if apply_offset else 0.)
+        if frame is None:
+            normal, pos = op.normal2d(t), op.position(t, apply_offset=apply_offset)
+        else:
+            pos, tangent, _, _ = frame
+            # Ordinary rotational anchors use the construction-left normal.
+            normal = np.array([-tangent[1], tangent[0]])
         if ex_end:
             self_angle = l.angle(self.angle)
             ref_angle = self_angle - angle
@@ -4496,7 +4570,7 @@ class RotateExtrude(ExtrudedShape):
             ref_angle = angle
         if self.profile is not None and apply_offset:
             position = self.angle - angle.degrees() if ex_end else angle.degrees()
-            pos, _ = self._profile_position(op, t, position)
+            pos, _, _ = self._profile_position(op, t, position)
         if linear_compat:
             return (ref_angle.rotZ
                      * l.ROTX_90  # Projection from 2D Path to 3D space
@@ -4576,7 +4650,7 @@ class RotateExtrude(ExtrudedShape):
         if isinstance(self.path, PathFactory):
             r = self._factory_r(r, l.angle(angle).degrees())
             angle = 0
-        azimuth_t = self._anchor_path(r).azimuth_t(segment_name, az_angle, t_end, t_range)
+        azimuth_t = self._anchor_azimuth(r, segment_name, az_angle, t_end, t_range)
 
         if not azimuth_t or len(azimuth_t) < t_index + 1:
             params_str = f'az_angle={az_angle} t_index={t_index} t_end={t_end} t_range={t_range}'

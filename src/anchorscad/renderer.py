@@ -935,6 +935,16 @@ class Renderer():
         '''Adds a Path to the set of paths used to render the model.'''
         self.paths.add(path, self.context.get_current_graph_path())
         
+    def path_recorder(self):
+        """Capture a path use site for sections realized during mesh evaluation."""
+        anchor_path = self.context.get_current_graph_path()
+        paths = self.paths
+
+        def add(path):
+            paths.add(path, anchor_path)
+
+        return add
+
     def make_result(self, 
                     shape: core.Shape, 
                     resolver: PartMarterialResolver) -> 'RenderResult':
