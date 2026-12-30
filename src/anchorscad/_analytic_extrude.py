@@ -1,10 +1,12 @@
 """Translate Core operations to Python OpenSCAD without changing anchor addresses."""
 
 import math
+import numbers
 from dataclasses import replace
 from functools import lru_cache
 from types import SimpleNamespace
 
+import manifold3d as m3d
 import numpy as np
 
 
@@ -75,7 +77,21 @@ class _Addresses:
         return self.ids[op.name]
 
 
-def _chains(path, addresses, *, close):
+def _line_spans(segment_id, curve, attrs):
+    from .extrude import _line_segments
+
+    start, end = curve.evaluate((0, 1))
+    count = _line_segments(start, end, attrs)
+    parameters = np.linspace(0., 1., count + 1)
+    positions = list(map(_point, curve.evaluate(parameters)))
+    spans = tuple(
+        path_api.CurveSpan(path_api.Line(a, b), (start, end))
+        for a, b, start, end in zip(positions, positions[1:], parameters, parameters[1:])
+    )
+    return path_api.SourceSegment(segment_id, spans)
+
+
+def _chains(path, addresses, *, close, line_attrs=None):
     from .extrude import EPSILON
 
     result = []
@@ -88,7 +104,10 @@ def _chains(path, addresses, *, close):
             raise UnsupportedExtrusion('Empty drawing contour')
         if close and abs(previous - first) >= EPSILON:
             closing = path_api.Line(previous, first)
-            segments.append(path_api.SourceSegment.from_curve(f'close:{len(result)}', closing))
+            name = f'close:{len(result)}'
+            segment = (_line_spans(name, closing, line_attrs) if line_attrs is not None
+                       else path_api.SourceSegment.from_curve(name, closing))
+            segments.append(segment)
         result.append(path_api.Contour(tuple(segments)))
 
     for op in path.ops:
@@ -110,7 +129,11 @@ def _chains(path, addresses, *, close):
         segment = addresses.segment(op, len(result), len(segments))
         if op.meta_data and op.meta_data.fn and not isinstance(curve, path_api.Line):
             counts[segment] = op.meta_data.fn
-        segments.append(path_api.SourceSegment.from_curve(segment, curve))
+        if line_attrs is not None and isinstance(curve, path_api.Line):
+            source = _line_spans(segment, curve, op.meta_data or line_attrs)
+        else:
+            source = path_api.SourceSegment.from_curve(segment, curve)
+        segments.append(source)
         previous = curve.end
 
     if first is None:
@@ -124,20 +147,20 @@ def _has_segmented_lines(path):
                for op in path.ops)
 
 
-def _outline(path, attrs, addresses):
-    if path._modifies_contours() or attrs.segment_lines or _has_segmented_lines(path):
+def _outline(path, attrs, addresses, *, segmented=False):
+    if path._modifies_contours() or (
+            not segmented and (attrs.segment_lines or _has_segmented_lines(path))):
         raise UnsupportedExtrusion('Contour modifiers or segmented lines')
-    contours, counts = _chains(path, addresses, close=True)
+    contours, counts = _chains(path, addresses, close=True, line_attrs=attrs if segmented else None)
     fn = attrs.fn or 10
     if any(count != fn for count in counts.values()):
         raise UnsupportedExtrusion('Per-operation outline resolution')
     path = path_api.Path(tuple(contours))
     boundary = path.offset(0)
-    expected = {segment.id for contour in contours for segment in contour.segments}
-    pieces = [piece for ring in boundary.rings for piece in ring]
-    if (len(boundary.rings) != len(contours) or len(pieces) != len(expected)
-            or {piece.source_id for piece in pieces} != expected
-            or any(piece.t_range != (0., 1.) for piece in pieces)):
+    expected = {(segment.id, span.t_range) for contour in contours
+                for segment in contour.segments for span in segment.spans}
+    pieces = [(piece.source_id, piece.t_range) for ring in boundary.rings for piece in ring]
+    if len(boundary.rings) != len(contours) or len(pieces) != len(expected) or set(pieces) != expected:
         raise UnsupportedExtrusion('Resolved contour differs from drawing operations')
     return boundary
 
@@ -207,7 +230,7 @@ def _profile(shape, model, attrs, path_attrs, outline, angle):
     )
 
 
-def _factory(shape, attrs, sections):
+def _factory(shape, attrs, sections, *, segmented):
     from .extrude import _factory_layer
 
     original = shape.path
@@ -226,7 +249,7 @@ def _factory(shape, attrs, sections):
                 position, path, _ = required[r]
             else:
                 position, path = _factory_layer(original, r)
-            outline = _outline(path, attrs, addresses)
+            outline = _outline(path, attrs, addresses, segmented=segmented)
             if len(outline.rings) != 1:
                 raise UnsupportedExtrusion('Factory layers require a single outline')
             paths[r] = path
@@ -256,10 +279,9 @@ def _factory(shape, attrs, sections):
     return Factory()
 
 
-def _factory_model(shape, renderer, constructor, params, attrs, rotational):
+def _factory_model(shape, renderer, constructor, params, attrs, rotational, *, transformed):
     """Keep the Core mesh when factory refinement or correspondence changes the surface."""
     from .extrude import _factory_mesh, _factory_sections, _polyhedron
-    from pythonopenscad.m3dapi import M3dRenderer
 
     sections = tuple(_factory_sections(shape, renderer.get_current_attributes()))
     paths = []
@@ -271,32 +293,73 @@ def _factory_model(shape, renderer, constructor, params, attrs, rotational):
     if loft_solid is None:
         return legacy, paths
     try:
-        factory = _factory(shape, attrs, sections)
+        factory = _factory(shape, attrs, sections, segmented=transformed)
         candidate = constructor(path=factory, path_fn=attrs.fn or 10, **params)
-        reference = legacy.renderObj(M3dRenderer()).get_solid_manifold()
-        analytic = candidate.renderObj(M3dRenderer()).get_solid_manifold()
-        if _same_surface(reference, analytic):
+        if _equivalent_sweep(legacy, candidate):
             return candidate, paths
-    except (AssertionError, LookupError, ValueError):
+    except (AssertionError, LookupError, ValueError, m3d.ManifoldError):
         # The legacy mesh above has already validated the Core factory contract.
         pass
     return legacy, paths
 
 
-def _same_surface(reference, analytic):
-    import manifold3d as m3d
+def _quad_split_volume(model):
+    """Bound the difference between legacy quad triangulations by their tetrahedra."""
+    from .extrude import _ExtrusionPolyhedron
 
-    if (reference.status() != m3d.Error.NoError or analytic.status() != m3d.Error.NoError
-            or reference.is_empty() or analytic.is_empty()):
+    if not isinstance(model, _ExtrusionPolyhedron):
+        return sum(_quad_split_volume(child) for child in model.children())
+    quads = [face for face in model.faces if len(face) == 4]
+    if not quads:
+        return 0.
+    points = np.asarray(model.points)[quads]
+    vectors = points[:, 1:] - points[:, :1]
+    return np.abs(np.linalg.det(vectors)).sum() / 6
+
+
+def _equivalent_sweep(legacy, candidate, *, relative=1e-5, quad_split_volume=0.):
+    from pythonopenscad.m3dapi import M3dRenderer
+
+    reference = legacy.renderObj(M3dRenderer()).get_solid_manifold()
+    if reference.status() != m3d.Error.NoError or reference.is_empty():
         return False
     volume = reference.volume()
-    if (volume <= 0 or abs(analytic.volume() - volume) > 1e-5 * volume
+    # The analytic writer emits the direct mesh's triangles. Legacy SCAD can
+    # triangulate wall quads differently. Reserve their possible difference
+    # before comparing the two direct meshes.
+    budget = relative * volume - quad_split_volume
+    if volume <= 0 or budget < 0:
+        return False
+    analytic = candidate.renderObj(M3dRenderer()).get_solid_manifold()
+    if (analytic.status() != m3d.Error.NoError or analytic.is_empty()
+            or abs(analytic.volume() - volume) > budget
             or not np.allclose(reference.bounding_box(), analytic.bounding_box(),
-                               atol=1e-6, rtol=1e-7)):
+                               atol=1e-6, rtol=1e-7)
+            or reference.genus() != analytic.genus()
+            or len(reference.decompose()) != len(analytic.decompose())):
         return False
     removed, added = reference - analytic, analytic - reference
     return (removed.status() == added.status() == m3d.Error.NoError
-            and abs(removed.volume()) + abs(added.volume()) <= 1e-5 * volume)
+            and abs(removed.volume()) + abs(added.volume()) <= budget)
+
+
+def _transformed_model(shape, renderer, attrs, candidate):
+    from .extrude import _polyhedron, _swept_model
+
+    model = renderer.model
+    if shape.profile is None:
+        rings = shape.path._contours(attrs)
+        legacy = _swept_model(model, rings, shape.generate_transforms(), shape.h > 0)
+    else:
+        points, faces = shape._layer_geometry(renderer, rotational=False)
+        legacy = _polyhedron(model, points.tolist(), faces.tolist())
+    try:
+        if _equivalent_sweep(legacy, candidate, relative=1e-4,
+                             quad_split_volume=_quad_split_volume(legacy)):
+            return candidate
+    except (ValueError, m3d.ManifoldError):
+        pass
+    return legacy
 
 
 def extrusion_model(shape, renderer, *, rotational):
@@ -314,6 +377,7 @@ def extrusion_model(shape, renderer, *, rotational):
     factory = isinstance(shape.path, PathFactory)
     profile = shape.profile is not None
     angle = None
+    transformed = False
     if rotational:
         from anchorscad_lib.linear import angle as to_angle
 
@@ -326,15 +390,28 @@ def extrusion_model(shape, renderer, *, rotational):
     else:
         if not math.isfinite(shape.h) or (not (factory or profile) and shape.h <= 0):
             return None
-        # The two sweep tessellators choose different wall diagonals when twisted.
-        if shape.twist or tuple(shape.scale) != (1, 1):
+        scale = tuple(shape.scale)
+        transformed = bool(shape.twist) or scale != (1, 1)
+        slices = shape.slices if shape.twist else 1
+        if transformed and (not math.isfinite(shape.twist) or len(scale) != 2
+                            or not np.all(np.isfinite(scale)) or min(scale) <= 0
+                            or not isinstance(slices, numbers.Integral) or slices < 1):
             return None
-        params = dict(height=shape.h, scale=shape.scale, slices=None if factory else 1)
+        if shape.twist and not (factory or profile) and abs(shape.twist) / slices >= 180:
+            return None
+        params = dict(height=shape.h, scale=scale, slices=None if factory else slices)
+        if shape.twist:
+            params['twist'] = shape.twist
+        if factory and shape.twist:
+            # Factory parameters already specify the layer positions. Use the
+            # slice count for the angular refinement limit without adding a grid.
+            params['_fn'] = slices
 
     if factory:
-        return _factory_model(shape, renderer, constructor, params, attrs, rotational)
+        return _factory_model(shape, renderer, constructor, params, attrs, rotational,
+                              transformed=transformed)
     try:
-        outline = _outline(shape.path, attrs, _Addresses())
+        outline = _outline(shape.path, attrs, _Addresses(), segmented=transformed)
         if rotational:
             (low, _), (high, _) = outline.bounds()
             if low < 0 < high or (min(abs(low), abs(high)) < 1e-6
@@ -345,11 +422,14 @@ def extrusion_model(shape, renderer, *, rotational):
                 return None
             params.update(profile=_profile(shape, model, current, attrs, outline, angle),
                           profile_fn=shape.profile_fn or shape.fn or current.fn or 10)
-        elif not _matches_outline(shape.path, attrs, outline):
+        elif not transformed and not _matches_outline(shape.path, attrs, outline):
             return None
-        return constructor(path=outline, path_fn=attrs.fn or 10, **params), ()
+        candidate = constructor(path=outline, path_fn=attrs.fn or 10, **params)
     except ValueError:
         return None
+    if transformed:
+        candidate = _transformed_model(shape, renderer, attrs, candidate)
+    return candidate, ()
 
 
 def _axis_edges(boundary):

@@ -129,12 +129,13 @@ def test_twisted_cut_groove_keeps_core_surface_and_profile_frames(monkeypatch):
     assert not any(calls)
 
 
-def test_carried_frames_and_axis_placement_through_extruded_sequence(monkeypatch):
+@pytest.mark.parametrize('first_twist', [0, .1])
+def test_carried_frames_and_axis_placement_through_extruded_sequence(monkeypatch, first_twist):
     anchor = ad.PathAnchor.anchor(('arc', 0), azimuth=45, t_range=(.1, .9))
 
     def shape():
         sequence = (ExtrudedSequenceBuilder(use_polyhedrons=True, fn=32, path_fn=12)
-                    .linear(5)
+                    .linear(5, lex_twist=first_twist, lex_slices=3)
                     .rotate(3, 90, anchor=anchor, path_xform=ad.ROTZ_180)
                     .linear(8, anchor=anchor).build())
         return ExtrudedSequence(circle(), sequence)
@@ -197,3 +198,141 @@ def test_rotary_profile_delegates_with_same_named_surface_frames(monkeypatch):
         relative=1e-4,
     )
     assert calls == [True]
+
+
+def tapered_rectangle(*, reverse=False):
+    return (ad.PathBuilder(reverse=reverse).move((-4, -2)).line((4, -2), 'front')
+            .line((4, 2), 'right', metadata=ad.EMPTY_ATTRS.with_fn(5))
+            .line((-4, 2), 'back').build())
+
+
+@pytest.mark.parametrize(('twist', 'scale', 'slices', 'reverse'), [
+    (.1, (1, 1), 1, False),
+    (-1, (1, 1), 16, True),
+    (0, (1.35, .65), 7, True),
+])
+def test_transformed_polygon_preserves_surface_and_wall_normals(
+        monkeypatch, twist, scale, slices, reverse):
+    def shape():
+        return ad.LinearExtrude(tapered_rectangle(reverse=reverse), h=7, path_fn=32,
+                                twist=twist, scale=scale, slices=slices, use_polyhedrons=True)
+
+    solid, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.edge('front', .38, h=2.3, align_twist=True, align_scale=True).A],
+    )
+    assert calls == [True]
+    mesh = solid.to_mesh64()
+    assert (mesh.run_flags & 2).all()
+    x, y = 0, -2
+    omega = math.radians(-twist)
+    sweep_derivative = [(scale[0] - 1) * x - omega * y, (scale[1] - 1) * y + omega * x, 7]
+    normal = np.cross([1, 0, 0], sweep_derivative)
+    normal /= np.linalg.norm(normal)
+    vertices = mesh.vert_properties
+    at_wall = np.all(np.isclose(vertices[:, :3], [x, y, 0], atol=1e-9), axis=1)
+    assert any(np.allclose(n, normal, atol=1e-9) for n in vertices[at_wall, 3:6])
+
+
+def test_combined_twist_and_anisotropic_taper_preserves_azimuth_frame(monkeypatch):
+    def shape():
+        outline = circle().transform(ad.tranX(-6))
+        return ad.LinearExtrude(outline, h=7, twist=30, scale=(1.35, .65), slices=100,
+                                path_fn=64, use_polyhedrons=True)
+
+    solid, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.azimuth(('arc', 0), -30, t_end=True, h=3.2,
+                                    align_twist=True, align_scale=True).A],
+    )
+    assert calls == [True]
+    assert (solid.to_mesh64().run_flags & 2).all()
+
+
+def test_coarse_twist_retains_legacy_scad_quads(monkeypatch):
+    def shape():
+        outline = (ad.PathBuilder().move((-4, -2)).line((4, -2), 'front')
+                   .line((4, 2)).line((-4, 2)).build())
+        return ad.LinearExtrude(outline, h=7, twist=60, slices=1, path_fn=16, use_polyhedrons=True)
+
+    _, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.edge('front', .38, h=2.3, align_twist=True, align_scale=True).A],
+    )
+    assert calls == [False]
+
+
+def test_coarse_combined_sweep_retains_legacy_diagonals(monkeypatch):
+    def shape():
+        path = (ad.PathBuilder().move((-4, -2)).line((4, -2), 'front')
+                .line((4, 2)).line((-4, 2)).build())
+        return ad.LinearExtrude(path, h=7, twist=30, scale=(1.35, .65), slices=4,
+                                path_fn=16, use_polyhedrons=True)
+
+    _, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.edge('front', .38, h=2.3, align_twist=True, align_scale=True).A],
+    )
+    assert calls == [False]
+
+
+@pytest.mark.parametrize(('twist', 'scale', 'expected'), [
+    (0, (1.35, .65), True),
+    (30, (1, 1), False),
+])
+def test_transformed_uneven_profile_preserves_selector(monkeypatch, twist, scale, expected):
+    def shape():
+        profile = (ad.PathBuilder().move((0, 0)).line((0, 1), 'lower')
+                   .line((0, 7), 'upper').build())
+        return ad.LinearExtrude(tapered_rectangle(), profile=profile, twist=twist,
+                                scale=scale, slices=4, path_fn=8)
+
+    solid, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.edge('right', .38, profile=('upper', .33)).A],
+    )
+    assert calls == [expected]
+    if expected:
+        assert (solid.to_mesh64().run_flags & 2).all()
+
+
+@pytest.mark.parametrize(('twist', 'scale', 'slices', 'expected'), [
+    (-30, (1, 1), 1, True),
+    (0, (1.35, .65), 4, True),
+    (-30, (1, 1), 4, False),
+])
+def test_transformed_factory_preserves_uneven_layer_frames(
+        monkeypatch, twist, scale, slices, expected):
+    class Uneven(Square):
+        def layer(self, r):
+            _, outline = super().layer(r)
+            return self.extent * r, outline
+
+        def derivative(self, r, name, t):
+            return 0, 0, self.extent
+
+    def shape():
+        return ad.LinearExtrude(Uneven(extent=7, schedule=(0, .17, .38, .72, 1)),
+                                twist=twist, scale=scale, slices=slices, path_fn=8)
+
+    solid, calls = compare_routes(
+        monkeypatch, shape,
+        lambda shape: [shape.edge('right', .3, r=.62).A],
+    )
+    assert calls == [expected]
+    if expected:
+        assert (solid.to_mesh64().run_flags & 2).all()
+
+
+def test_explicit_child_extrusion_retains_renderer_route(monkeypatch):
+    from anchorscad.renderer import render
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('Explicit child extrusion entered the analytic polyhedron route')
+
+    monkeypatch.setattr(analytic, 'extrusion_model', unexpected)
+    shape = ad.LinearExtrude(tapered_rectangle(), h=7, twist=30, scale=(1.35, .65),
+                            slices=4, use_polyhedrons=False)
+    scad = render(shape.solid('sample').at()).rendered_shape.dumps()
+    assert 'linear_extrude(' in scad
+    assert 'polygon(' in scad
