@@ -2660,6 +2660,17 @@ def _surface_axes(origin, du, dv, orientation):
 
 class ExtrudedShape(core.Shape):
 
+    def _record_paths(self, renderer):
+        if not isinstance(self.path, PathFactory):
+            renderer.add_path(self.path)
+        if self.profile is not None:
+            renderer.add_path(self.profile)
+        elif not isinstance(self.path, PathFactory) and hasattr(renderer, "record_sweep"):
+            modifier = self.path.path_modifier
+            if modifier and modifier.offset and not modifier.trim_negx and modifier.join_type == modifier.OFFSET_ROUND:
+                from ._sweep_svg import Sweep
+                renderer.record_sweep(Sweep(angle=None, constant=self.path))
+
     def _has_layers(self):
         return isinstance(self.path, PathFactory) or self.profile is not None
 
@@ -3309,10 +3320,7 @@ class LinearExtrude(ExtrudedShape):
         }
 
     def render(self, renderer):
-        if not isinstance(self.path, PathFactory):
-            renderer.add_path(self.path)
-        if self.profile is not None:
-            renderer.add_path(self.profile)
+        self._record_paths(renderer)
         if not self.cut_planes:
             return self._render_body(renderer)
         node = self._backend_path_extrusion(renderer, rotational=False) if self._has_layers() else None
@@ -3910,10 +3918,7 @@ class RotateExtrude(ExtrudedShape):
         return meta_data
     
     def render(self, renderer):
-        if not isinstance(self.path, PathFactory):
-            renderer.add_path(self.path)
-        if self.profile is not None:
-            renderer.add_path(self.profile)
+        self._record_paths(renderer)
         if self._has_layers() or self.use_polyhedrons or (self.use_polyhedrons is None and
             renderer.get_current_attributes().use_polyhedrons):
             return self.render_as_polyhedron(renderer)

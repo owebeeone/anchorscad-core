@@ -781,7 +781,7 @@ HTML_TEMPLATE = '''\
         }}
         
     </style>
-    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <script {defer}src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
     <script type="text/javascript">
     
         let image_metadata = {image_metadata};
@@ -878,7 +878,7 @@ HTML_TEMPLATE = '''\
         }}
         
         function deferrred() {{
-            let JQ = $;  // Alias for jQuery.
+            {guard}let JQ = $;  // Alias for jQuery.
             
             // Updates the text area with metadata information.
             function updateTextArea(content) {{
@@ -1206,8 +1206,7 @@ HTML_TEMPLATE = '''\
         document.addEventListener('DOMContentLoaded', deferrred);
     </script>
 </head>
-<body>
-</body>
+<body>{inspector}
   <!-- Text area to display segment information -->
   <textarea 
         id="infoArea" 
@@ -1216,7 +1215,7 @@ HTML_TEMPLATE = '''\
   <div class="main-container">
   {svg_divs}
   </div>
-</html>
+{end}</html>
 '''
 
 # Class to render a collection of paths to a single html page.
@@ -1237,8 +1236,12 @@ class HtmlRenderer:
     
     def _create_div_from_path(self, div_id, path_id, path):
         '''Create a div containing the svg image for a path.'''
+        # Open profiles are graphs, not filled outlines. SVG also fills
+        # implicitly closed subpaths, so suppress both Z and the fill.
+        profile = any(s.profile_path is path for s in getattr(self.paths_dict, "sweeps", ()))
+        style = dict(is_path_closed=False, fill_color="none") if profile else {}
         svg_renderer = self.svg_renderer_node(
-            path=path, svg_class='svg_path', path_id=path_id, all_segments=self.all_segments)
+            **style, path=path, svg_class='svg_path', path_id=path_id, all_segments=self.all_segments)
         
         svg_str = svg_renderer.to_svg_string()
         
@@ -1252,13 +1255,23 @@ class HtmlRenderer:
       </div>
     </div>'''
     
-    def create_html(self, name='AnchorScad Paths'):
+    def create_html(self, name='AnchorScad Paths', *, output_dir=None):
         '''Create the html page.'''
         svg_divs = '\n'.join(self.svg_divs)
         image_metadata_json_src = self.metadata_collection.to_json(indent=self.json_indent)
         segment_metadata_json_src = self.all_segments.to_json(
             indent=self.json_indent)
+        sweeps = getattr(self.paths_dict, "sweeps", ())
+        content = "\n</body>"
+        if sweeps:
+            from ._sweep_svg import inspector
+            content = (inspector(sweeps, output_dir) + '<details id="original-paths">'
+                       '<summary>Original paths and construction geometry</summary>')
         return HTML_TEMPLATE.format(
+            inspector=content,
+            end="</details></body>" if sweeps else "",
+            defer="defer " if sweeps else "",
+            guard="if (!window.jQuery) { return; } " if sweeps else "",
             name=name, 
             width=int(self.target_image_size[0]),
             main_width=int(self.target_image_size[0] + 40),
@@ -1270,4 +1283,4 @@ class HtmlRenderer:
         '''Writes the html page to a file.
         '''
         with open(filename, 'w', encoding=encoding) as fp:
-            return fp.write(self.create_html(name))
+            return fp.write(self.create_html(name, output_dir=os.path.dirname(os.path.abspath(filename))))

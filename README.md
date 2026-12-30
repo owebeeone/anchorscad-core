@@ -320,6 +320,30 @@ non-round offsets. For direct ring stitching, use
 `pythonopenscad_lofter.tesselate_between_paths` in place of the removed
 `anchorscad.path_mesh` implementation.
 
+### Inspect extrusion sections
+
+Open the generated paths HTML and select a sweep. Step through its local
+outlines before twist, scale and placement. The dashed reference shows the
+first layer. On the sweep profile, click a point to jump to its layer. The
+orange dot follows the selected position, with profile offset on the horizontal
+axis and height or angle on the vertical axis. The axes scale independently.
+Steps follow the sweep order, so two sides of a ledge can have
+the same height. Factory steps show the factory parameter and height or angle.
+
+Select a curve to highlight all its surviving pieces. The source call identifies
+the original drawing operation. The profile call identifies the outgoing
+profile segment, or the incoming segment at the final endpoint. Local files
+link to VS Code when the document retains its location relative to the source.
+Expand **Original paths and construction geometry** for the original diagrams.
+
+Circular arcs and round joins remain arcs. Offset quadratic and cubic splines
+use tangent-matched cubics with a sampled fit target of 0.001 mm. Where only
+polygon geometry is available, the inspector labels it as a mesh without
+assigning a speculative source. **Download SVG** saves the selected contour.
+
+Run `python tools/sweep_preview.py` from an editable installation to generate
+`build/sections.html` with a profiled crown and a rotational factory.
+
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the
 

@@ -1,0 +1,240 @@
+<style>
+body {background:#f5f7fa}
+#sweep,#original-paths {max-width:1080px;margin:30px auto;padding:0 24px;color:#172c43;font:14px/1.45 system-ui,sans-serif}
+#sweep header,#sweep footer,#sweep .row {display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+#sweep h1 {font-size:26px;letter-spacing:-.8px;margin:0 auto 0 0}
+#sweep small {display:block;font-size:11px;font-weight:700;letter-spacing:1.3px;text-transform:uppercase;color:#52677b}
+#sweep select,#sweep button {font:inherit;font-weight:550;background:white;color:inherit;cursor:pointer;border:1px solid #ccd6df;border-radius:7px;padding:8px 12px;max-width:100%}
+#sweep button:disabled {opacity:.45}
+#sweep .card {margin-top:18px;border:1px solid #d5e0e9;background:white;border-radius:14px;overflow:hidden;box-shadow:0 5px 16px #14335208}
+#sweep .layout {display:grid;grid-template-columns:minmax(0,1fr) 300px}
+#sweep .drawing {position:relative;background:radial-gradient(#cad7e1 .85px,transparent 1px) 0 0/16px 16px}
+#sweep .drawing svg {width:100%;height:clamp(320px,57vh,620px);display:block}
+#sweep .legend {position:absolute;top:16px;left:20px;display:flex;align-items:center;gap:16px;color:#445d72;font-size:12px;background:#ffffffed}
+#sweep input {accent-color:#087e79}
+#sweep aside {padding:22px;border-left:1px solid #d5e0e9;overflow-wrap:anywhere}
+#sweep .metric {flex:1}
+#sweep strong {font-size:20px;letter-spacing:-.5px;display:block;font-variant-numeric:tabular-nums}
+#sweep .block {border-top:1px solid #e2e8ef;padding-top:16px;margin-top:16px}
+#sweep a {display:block;color:#12649e;text-underline-offset:3px;font:13px/1.8 monospace}
+#sweep .labels {display:flex;flex-wrap:wrap;gap:5px;margin-top:9px;max-height:145px;overflow:auto}
+#sweep .labels button {font-size:12px;padding:5px 9px}
+#sweep button:hover {background:#edf7f7}
+#sweep button[aria-pressed=true] {background:#fff2db;border-color:#ed9e35;color:#95420d}
+#sweep .edges path {cursor:pointer;stroke:#087e79;stroke-width:2.5}
+#sweep .edges path:hover,#sweep .edges path.active {stroke:#e97713;stroke-width:4}
+#sweep footer {padding:15px 22px;border-top:1px solid #d5e0e9}
+#sweep footer input {flex:1;min-width:80px}
+#sweep output {font-weight:600;font-variant-numeric:tabular-nums;min-width:105px}
+#sweep .note {margin-top:12px;color:#546879;font-size:13px}
+#original-paths summary {cursor:pointer;font-weight:600}
+#original-paths:not([open]) #infoArea {display:none}
+#sweep .layout.profile {grid-template-columns:minmax(0,1fr) 200px 280px}
+#sweep .track {background:#f8fafc;border-left:1px solid #d5e0e9;padding:18px 12px;text-align:center}
+#sweep .track svg {display:block;width:100%;max-height:370px;cursor:crosshair;margin:10px auto}
+#sweep .track text {font:11px system-ui;fill:#496179}
+#sweep .track path {stroke:#087e79;stroke-width:2.5;fill:none;vector-effect:non-scaling-stroke}
+#sweep .track path.current {stroke:#e97713;stroke-width:4}
+@media(max-width:950px){#sweep .layout.profile {grid-template-columns:minmax(0,1fr) 180px}#sweep .profile aside{grid-column:1/-1}}
+@media(max-width:760px){#sweep .layout,#sweep .layout.profile{grid-template-columns:1fr}#sweep aside{border-left:none;border-top:1px solid #d5e0e9}}
+</style>
+<section id="sweep">
+<header><h1>Extrusion sections</h1><select aria-label="Extrusion"></select><button id="save-section">Download SVG</button></header>
+<div class="card">
+<div class="layout">
+<div class="drawing">
+<div class="legend"><small>Local outline</small><label><input type="checkbox" checked> First layer</label></div>
+<svg aria-label="Selected section" xmlns="http://www.w3.org/2000/svg">
+<path fill="#0c9985" fill-opacity=".12" fill-rule="evenodd" stroke="#087e79" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+<path fill="none" stroke="#61768b" stroke-width="1.5" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"/>
+<g class="edges" fill="none"></g>
+</svg>
+</div>
+<div class="track" hidden>
+<small>Sweep profile</small>
+<svg viewBox="0 0 172 330" aria-label="Offset versus sweep position">
+<g stroke="#cddae4" stroke-dasharray="3 4"><line x1="34" x2="155" y1="25" y2="25"/><line x1="34" x2="155" y1="293" y2="293"/></g>
+<g class="curve"></g>
+<g class="stations"></g>
+<line class="guide" x1="8" x2="166" stroke="#e97713" stroke-dasharray="4 4"/>
+<circle class="marker" r="6" fill="#e97713" stroke="white" stroke-width="2"/>
+<text x="30" y="29" text-anchor="end"></text><text x="30" y="297" text-anchor="end"></text>
+<text x="40" y="315" text-anchor="middle"></text><text x="150" y="315" text-anchor="middle"></text>
+</svg>
+<small>Offset (mm) →</small>
+</div>
+<aside>
+<div class="row"><div class="metric"><small></small><strong></strong></div>
+<div class="metric"><small></small><strong></strong></div></div>
+<div class="block"><small>Outline primitives</small><div class="labels"></div></div>
+<div class="block"><small>Source call</small><div class="sources"></div></div>
+<div class="block driver"><small>Profile call</small><div></div></div>
+</aside>
+</div>
+<footer><button aria-label="Previous layer">←</button><input type="range" min="0" aria-label="Layer"><button aria-label="Next layer">→</button><output></output></footer>
+</div>
+<div class="note"></div>
+</section>
+<script>
+(() => {
+    const sweeps = /*SWEEPS*/;
+    const root = document.getElementById("sweep");
+    const find = s => root.querySelector(s);
+    const picker = find("select"), slider = find("footer input"), svg = find("svg");
+    const [prev,next] = root.querySelectorAll("footer button");
+    const [outline,ghost,edges] = svg.children;
+    const labels = find(".labels"), reference = find(".legend input");
+    const fmt = n => Number(n.toFixed(5)).toString();
+    let group, selected;
+    function path(layer) {
+        return layer.rings.map(r => "M"+r[0].start+r.map(p => p.command).join("")+"Z").join("");
+    }
+    function source(box, items) {
+        box.replaceChildren();
+        for (const item of items) {
+            const name = document.createElement("b"), link = document.createElement("a");
+            name.textContent = item.name;
+            link.textContent = item.file.split(/[\\/]/).pop()+":"+item.line;
+            link.title = item.file+":"+item.line;
+            const relative = item.file.split("/").map(encodeURIComponent).join("/");
+            if (location.protocol === "file:") {
+                link.href = "vscode://file"+new URL(relative,location.href).pathname+":"+item.line;
+            } else {
+                link.textContent = link.title;
+            }
+            box.append(name,link);
+        }
+    }
+    function choose(piece) {
+        selected = JSON.stringify(piece.ids);
+        for (const line of edges.children) {
+            line.classList.toggle("active",line.dataset.key === selected);
+        }
+        for (const button of labels.children) {
+            button.setAttribute("aria-pressed",String(button.dataset.key === selected));
+        }
+        const box = find(".sources");
+        source(box,piece.sources);
+        if (!piece.sources.length) {
+            box.textContent = piece.ids.length ? "Automatic closure" : "Sampled outline · source unavailable";
+        }
+    }
+    const track = find(".track svg"), curve = find(".curve"), dots = find(".stations");
+    function profile() {
+        find(".track").hidden = !group.profile.length;
+        find(".layout").classList.toggle("profile", Boolean(group.profile.length));
+        if (!group.profile.length) { return; }
+        curve.replaceChildren();
+        dots.replaceChildren();
+        for (const part of group.profile) {
+            const segment = document.createElementNS(svg.namespaceURI,"path");
+            segment.dataset.key = part.key;
+            segment.setAttribute("d",part.d);
+            curve.append(segment);
+        }
+        const {x,y,width,height} = curve.getBBox();
+        const sx = width ? 110/width : 1, sy = 268/height;
+        const tx = (width ? 40 : 95)-sx*x, ty = 25-sy*y;
+        curve.setAttribute("transform", "matrix("+[sx,0,0,sy,tx,ty].join(" ")+")");
+        const unit = group.rotary ? "°" : "";
+        const ticks = [fmt(-y)+unit,fmt(-y-height)+unit,fmt(x),width ? fmt(x+width) : ""];
+        track.querySelectorAll("text").forEach((label,i) => { label.textContent = ticks[i]; });
+        const locations = group.layers.map(layer => {
+            const [d,h] = layer.profilePoint;
+            const point = new DOMPoint(tx+sx*d, ty+sy*h);
+            const dot = document.createElementNS(svg.namespaceURI,"circle");
+            dot.setAttribute("cx",point.x);
+            dot.setAttribute("cy",point.y);
+            dot.setAttribute("r",3);
+            dot.setAttribute("fill","#126663");
+            dots.append(dot);
+            return point;
+        });
+        track.onclick = event => {
+            const click = new DOMPoint(event.clientX,event.clientY).matrixTransform(track.getScreenCTM().inverse());
+            const distance = p => Math.hypot(p.x-click.x,p.y-click.y);
+            slider.value = locations.reduce((best,p,j) => distance(p)<distance(locations[best]) ? j : best,0);
+            draw();
+        };
+    }
+    function draw() {
+        const i = slider.valueAsNumber, layer = group.layers[i];
+        prev.disabled = i === 0;
+        next.disabled = i === group.layers.length-1;
+        find("output").textContent = "Layer "+(i+1)+" / "+group.layers.length;
+        const [first,second] = root.querySelectorAll(".metric");
+        first.hidden = group.kind === "Offset";
+        first.firstElementChild.textContent = group.rotary ? "Angle" : "Height";
+        first.lastElementChild.textContent = fmt(layer.position)+(group.rotary ? "°" : " mm");
+        const factory = group.kind === "Factory";
+        second.firstElementChild.textContent = factory ? "Parameter" : "Offset";
+        second.lastElementChild.textContent = factory ? fmt(layer.parameter) : fmt(layer.offset)+" mm";
+        find(".driver").hidden = !layer.driver;
+        if (layer.driver) {
+            source(find(".driver div"),[layer.driver]);
+            const point = dots.children[i];
+            find(".marker").setAttribute("cx",point.getAttribute("cx"));
+            find(".marker").setAttribute("cy",point.getAttribute("cy"));
+            for (const key of ["y1","y2"]) {
+                find(".guide").setAttribute(key,point.getAttribute("cy"));
+            }
+            for (const segment of curve.children) {
+                segment.classList.toggle("current",segment.dataset.key === layer.driverId);
+            }
+        }
+        outline.setAttribute("d",path(layer));
+        ghost.setAttribute("d",reference.checked && i ? path(group.layers[0]) : "");
+        edges.replaceChildren();
+        labels.replaceChildren();
+        const pieces = new Map();
+        for (const piece of layer.rings.flat()) {
+            const key = JSON.stringify(piece.ids);
+            const edge = document.createElementNS(svg.namespaceURI,"path");
+            edge.setAttribute("d","M"+piece.start+piece.command);
+            edge.setAttribute("vector-effect","non-scaling-stroke");
+            edge.dataset.key = key;
+            edge.onclick = () => choose(piece);
+            edges.append(edge);
+            if (pieces.has(key)) { continue; }
+            pieces.set(key,piece);
+            const button = document.createElement("button");
+            button.dataset.key = key;
+            button.textContent = piece.ids.length === 2 ? "Join "+[...pieces.values()].filter(p => p.ids.length === 2).length
+                : piece.sources[0]?.name || (piece.ids.length ? "Closure" : "Mesh");
+            button.onclick = () => choose(piece);
+            labels.append(button);
+        }
+        choose(pieces.get(selected) || [...pieces.values()].find(p => p.command.startsWith("C")) || pieces.values().next().value);
+    }
+    function switchGroup() {
+        group = sweeps[picker.selectedIndex];
+        selected = null;
+        profile();
+        svg.setAttribute("viewBox",group.view.join(" "));
+        slider.max = group.layers.length-1;
+        slider.value = Math.floor(Number(slider.max)/2);
+        slider.disabled = group.layers.length === 1;
+        reference.disabled = slider.disabled;
+        find(".note").textContent = "Select a curve to inspect its source. Sections precede twist, scale and placement. Spline fit target "+group.tolerance+" mm.";
+        draw();
+    }
+    for (const entry of sweeps) {
+        picker.add(new Option(entry.kind+" · "+entry.name));
+    }
+    picker.onchange = switchGroup;
+    slider.oninput = reference.onchange = draw;
+    prev.onclick = () => { slider.stepDown(); draw(); };
+    next.onclick = () => { slider.stepUp(); draw(); };
+    find("#save-section").onclick = () => {
+        const copy = svg.cloneNode(false);
+        copy.append(outline.cloneNode(false));
+        const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(copy)],{type:"image/svg+xml"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "section-"+(slider.valueAsNumber+1)+".svg";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url),1000);
+    };
+    switchGroup();
+})();
+</script>

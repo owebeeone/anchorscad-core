@@ -125,11 +125,13 @@ def _outline(path, native, *, profile=False, factory_fn=None, line_attrs=None):
     return result, names, operations
 
 
-def _profile(shape, model, native, builder, attrs):
+def _profile(shape, model, native, builder, attrs, *, sources=None):
     from .extrude import _line_segments
 
     path = shape.profile
     contours, _, operations = _segments(path, native, closed=False)
+    if sources is not None:
+        sources.update(operations)
     if len(contours) != 1:
         raise ValueError("Expected one finite open profile")
     path_modifier = shape.path.path_modifier
@@ -153,7 +155,7 @@ def _profile(shape, model, native, builder, attrs):
                                   miter_limit=path_modifier.mitre_limit if path_modifier else 2.)
 
 
-def _factory(shape, renderer, native, schedule, path_fn):
+def _factory(shape, renderer, native, schedule, path_fn, sweep):
     from .extrude import _factory_layer
 
     recorder = renderer.path_recorder()
@@ -176,7 +178,9 @@ def _factory(shape, renderer, native, schedule, path_fn):
 
         def _record(self, r):
             if r not in self.recorded:
-                recorder(self._read(r)[1])
+                layer, original, _, operations = self._read(r)
+                recorder(original)
+                sweep.layers[r] = (layer.position, layer.outline, operations)
                 self.recorded.add(r)
 
         def samples(self):
@@ -227,12 +231,15 @@ def path_extrusion(shape, renderer, *, rotational):
         "path_fn": outline_attrs.fn or 10,
         "_fn": shape.fn or attrs.fn,
     }
+    from ._sweep_svg import Sweep
+    sweep = Sweep(angle=angle)
     if isinstance(shape.path, PathFactory):
         schedule = _factory_samples(shape, attrs)
-        options["path"] = _factory(shape, renderer, native, schedule, options["path_fn"])
+        options["path"] = _factory(shape, renderer, native, schedule, options["path_fn"], sweep)
     elif shape.profile is not None:
-        options["path"] = _outline(shape.path, native, profile=True)[0]
-        options["profile"] = _profile(shape, renderer.model, native, PathBuilder, attrs)
+        options["path"], _, sweep.operations = _outline(shape.path, native, profile=True)
+        options["profile"] = _profile(shape, renderer.model, native, PathBuilder, attrs,
+                                      sources=sweep.drivers)
         options["profile_fn"] = shape.profile_fn if shape.profile_fn is not None else (shape.fn or attrs.fn or 10)
     else:
         if not rotational and (shape.h <= 0 or np.min(shape.scale) <= 0):
@@ -253,6 +260,15 @@ def path_extrusion(shape, renderer, *, rotational):
                 continue
             raise UnsupportedSweep("The outline requires per-operation tessellation")
         options["path"] = _outline(shape.path, native, line_attrs=outline_attrs)[0]
+    if "profile" in options:
+        sweep.profile_path = shape.profile
+        sweep.settings = dict(options, extent=angle if rotational else shape.h,
+                              twist=None if rotational else shape.twist,
+                              slices=None if rotational else shape.slices,
+                              fa=shape.fa or attrs.fa if rotational else None,
+                              fs=shape.fs or attrs.fs if rotational else None)
+    if (sweep.layers or sweep.settings) and hasattr(renderer, "record_sweep"):
+        renderer.record_sweep(sweep)
     if rotational:
         return renderer.model.Rotate_Extrude(angle=angle, convexity=shape.convexity,
                                              _fa=shape.fa or attrs.fa, _fs=shape.fs or attrs.fs, **options)

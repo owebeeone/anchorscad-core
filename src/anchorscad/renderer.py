@@ -689,10 +689,18 @@ class ShapePathCollection:
         self.anchor_paths.append(path)
 
 
+class RecordedPaths(defaultdict):
+    """Keep ordinary path iteration intact alongside ordered extrusion uses."""
+
+    def __init__(self, factory=ShapePathCollection, *args):
+        super().__init__(factory, *args)
+        self.sweeps = []
+
+
 @dataclass
 class ShapePathDict:
     
-    paths: dict = field(default_factory=lambda: defaultdict(ShapePathCollection))
+    paths: dict = field(default_factory=RecordedPaths)
     
     def add(self, path, anchor_path):
         self.paths[path].append(anchor_path)
@@ -935,6 +943,10 @@ class Renderer():
         '''Adds a Path to the set of paths used to render the model.'''
         self.paths.add(path, self.context.get_current_graph_path())
         
+    def record_sweep(self, sweep):
+        sweep.name = " / ".join(map(str, self.context.get_current_graph_path().to_path()))
+        self.paths.paths.sweeps.append(sweep)
+
     def path_recorder(self):
         """Capture a path use site for sections realized during mesh evaluation."""
         anchor_path = self.context.get_current_graph_path()
