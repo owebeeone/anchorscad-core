@@ -1,5 +1,10 @@
 # Release notes
 
+## Unreleased
+
+- The WYRED ESP32-S31 example groups components by type and electrical net and exposes the four copper layers separately.
+- Require Python OpenSCAD 3.0.2 or later for faster mesh comparisons during multi-region rendering.
+
 ## 1.0.0
 
 - Linear and rotational extrusions support offset profiles and path factories. Named anchors use analytic frames and can address positions between layers.

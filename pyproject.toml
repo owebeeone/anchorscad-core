@@ -24,7 +24,7 @@ dependencies = [
     "anchorscad-linear>=0.2.0",
     "datatrees>=0.3.1",
     "xdatatrees>=0.1.0",
-    "pythonopenscad>=3.0.1",
+    "pythonopenscad>=3.0.2",
     "frozendict",
     "dataclasses_json",
     "debugpy",

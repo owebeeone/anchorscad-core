@@ -42,6 +42,34 @@ python -m anchorscad.ad_viewer --module anchorscad_models.cases.rpi.rpi5  --shap
 
 ![AnchorSCAD Viewer Screenshot](https://raw.githubusercontent.com/owebeeone/anchorscad-core/main/assets/ad_viewer_screenshot.png)
 
+## Component metadata on the WYRED ESP32-S31
+
+The [ESP32-S31 board](src/anchorscad_models/components/board/esp32_s31.py)
+demonstrates how to identify several components within one printable part.
+Its 30 fitted parts and 18 test points each have an ID, a value, a footprint,
+a mounting side and pin-to-net data. For example, C1 is a 22 µF capacitor
+connected to +3V3 and GND. The ontology groups C1 with other capacitors and
+with everything connected to each of those nets.
+
+```python
+import pythonopenscad as posc
+from anchorscad.renderer import render
+from anchorscad_models.components.board.esp32_s31 import Esp32S31
+
+maker, board = Esp32S31.example()
+print(board.at("part", "U2"))
+print(board.at("pad", "J3", "20"))
+model = render(maker, ontology=Esp32S31.get_example_params().ontology)
+posc.generate_resources(model.rendered_shape, glb="s31.glb", three_mf="s31.3mf")
+```
+
+GLB stores each component on a node. Standard 3MF stores it as an object.
+The example uses native WYRED shapes and a snapshot of the board placements
+and drilling. Four copper layers, both sets of pads, solder masks and silkscreen
+are separately labelled. Hide the board and outer layers to inspect the inner
+copper planes. The model runs without WYRED or KiCad. The [Pico board](src/anchorscad_models/cases/pico/pico_outline.py)
+also has a `components` example with separately labelled pins.
+
 # Simple Shape
 AnchorSCAD provides tools to wrap your creations in its own `Shape` class. The example below simplifies to demonstrate how shapes are composed in AnchorSCAD. The code below will print OpenSCAD script text to standard output, rendering a box tube.
 
@@ -271,7 +299,7 @@ Core imports curve, anchor and factory types exclusively through
 `pythonopenscad.path`. Python OpenSCAD selects the implementation and
 reports sweep support through `path.supports_extrusion()`.
 
-Core requires Python OpenSCAD 3.0.1 or later for the preview buffer fix.
+Core requires Python OpenSCAD 3.0.2 or later for faster mesh comparisons and reliable preview buffer cleanup.
 Python OpenSCAD bundles compatible versions of Path and Lofter. Installing
 Core brings in both through Python OpenSCAD, including support for factories
 and offset profiles.

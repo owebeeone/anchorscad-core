@@ -14,4 +14,4 @@ checks = [
   ["uv", "build", "--out-dir", "dist"],
   ["uv", "run", "--no-project", "--python", "3.12", "python", "tools/check_release.py", "3.10", "3.12", "3.15"],
 ]
-github_notes = "AnchorSCAD Core {tag} brings analytic profile and factory extrusions, named anchors, GLB export with supplied normals, and interactive SVG sections with source links. Runner also exports structured path JSON for gallery viewers. Requires Python OpenSCAD 3.0.1 or later. See CHANGELOG.md for migration notes."
+github_notes = "AnchorSCAD Core {tag} brings analytic profile and factory extrusions, named anchors, GLB export with supplied normals, and interactive SVG sections with source links. Runner also exports structured path JSON for gallery viewers. Requires Python OpenSCAD 3.0.2 or later. See CHANGELOG.md for migration notes."
