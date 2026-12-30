@@ -2,16 +2,14 @@
 from dataclasses import replace
 from pathlib import Path
 from runpy import run_path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 import anchorscad as ad
 from anchorscad import graph_model
-from anchorscad.extrude import _profile_mesh
 from anchorscad.renderer import render
-from tests.extrusion_geometry_test import profile, square, solid_for, check_solid, swept_volume
+from tests.extrusion_geometry_test import profile, square, solid_for, check_solid, swept_volume, sweep_mesh as mesh
 
 examples = run_path(str(Path(__file__).parents[1] / 'docs' / 'profiled_extrusions.py'))
 
@@ -19,11 +17,6 @@ examples = run_path(str(Path(__file__).parents[1] / 'docs' / 'profiled_extrusion
 @pytest.fixture(autouse=True)
 def preserve_graph_numbering(monkeypatch):
     monkeypatch.setattr(graph_model, '_num', 0)
-
-
-def mesh(shape, attrs=ad.EMPTY_ATTRS):
-    renderer = SimpleNamespace(get_current_attributes=lambda: attrs)
-    return _profile_mesh(shape, renderer, isinstance(shape, ad.RotateExtrude))
 
 
 @pytest.mark.parametrize('kind', [ad.LinearExtrude, ad.RotateExtrude])
@@ -91,13 +84,15 @@ def test_twist_and_scale_follow_height():
     points, faces = mesh(shape)
     heights = np.unique(points[:, 2])
     assert heights == pytest.approx([0, 1, 3.25, 5.5, 7.75, 10])
-    step = len(points) // len(heights)
-    for i, h in enumerate(heights):
+    corners = []
+    for h in heights:
         a = np.deg2rad(-9 * h)
-        assert points[i * step] == pytest.approx(
-            [2 * (1 + h / 10) * np.cos(a), 2 * np.sin(a), h], abs=1e-9)
-    # Corresponding local vertices stay connected even as the outline turns.
-    assert any(0 in face and step in face for face in faces)
+        expected = [2 * (1 + h / 10) * np.cos(a), 2 * np.sin(a), h]
+        corner, = np.flatnonzero(np.linalg.norm(points - expected, axis=1) < 1e-9)
+        corners.append(corner)
+    # Manifold may reorder vertices. Check the actual edges along the twist.
+    for a, b in zip(corners, corners[1:]):
+        assert any(a in face and b in face for face in faces)
     assert solid_for(shape).volume() > 0
 
 
@@ -162,7 +157,7 @@ def test_reject_multiple_profile_paths_and_degenerate_outline():
     path = profile(square(2, 0, 4))
     with pytest.raises(ValueError, match='one finite open profile'):
         mesh(ad.LinearExtrude(path, profile=profile([(0, 0), (0, 2)], [(1, 3), (0, 4)])))
-    with pytest.raises(ValueError, match='Degenerate'):
+    with pytest.raises(ValueError, match='no resolved enclosed area'):
         mesh(ad.LinearExtrude(profile([(2, 0), (6, 4), (2, 4), (6, 0)]),
                               profile=profile([(0, 0), (0, 4)])))
 
@@ -212,10 +207,12 @@ def test_groove_inset_corner_correspondence(fn):
     offsets, heights = straight.profile.points(ad.EMPTY_ATTRS.with_fn(fn)).T
     assert np.any(np.diff(heights) < 0)
     points, faces = mesh(straight)
-    assert points[:, 2] == pytest.approx(np.repeat(heights, 3))
+    assert np.sort(points[:, 2]) == pytest.approx(np.repeat(np.sort(heights), 3))
     directions = points[:, :2] / np.linalg.norm(points[:, :2], axis=1)[:, None]
-    ids = np.argmax(directions @ directions[:3].T, axis=1)
-    assert all(len(set(ids[face])) == 2 for face in faces[:-2])
+    ids = np.argmax(directions @ directions[points[:, 2] == 0].T, axis=1)
+    caps = np.all(points[faces, 2] == 0, axis=1) | np.all(points[faces, 2] == straight.h, axis=1)
+    assert caps.sum() == 2
+    assert all(len(set(ids[face])) == 2 for face in faces[~caps])
     r = 150 + offsets
     volume = np.sqrt(3) * np.sum(np.diff(heights) * (r[:-1]**2 + r[:-1]*r[1:] + r[1:]**2))
     check_solid(solid_for(straight), volume)

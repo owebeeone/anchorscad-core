@@ -214,11 +214,15 @@ def _factory(shape, renderer, native, builder, schedule, path_fn):
 
 
 def path_extrusion(shape, renderer, *, rotational):
-    """Build the backend node, or use Core's route for legacy installations."""
+    """Build a sweep node. Only constant sections have a legacy mesh route."""
     from .extrude import PathBuilder, PathFactory, _factory_samples
 
     native = _backend(renderer.model)
     if native is None:
+        if shape._has_layers():
+            raise ImportError(
+                "Factory and profile extrusions require Python OpenSCAD with analytic "
+                "path support and compatible pythonopenscad-path and pythonopenscad-lofter installations")
         return None
     attrs = renderer.get_current_attributes()
     angle = linear.angle(shape.angle).degrees() if rotational else None
@@ -233,7 +237,7 @@ def path_extrusion(shape, renderer, *, rotational):
     elif shape.profile is not None:
         options["path"] = _outline(shape.path, native, PathBuilder, profile=True)[0]
         options["profile"] = _profile(shape, renderer.model, native, PathBuilder, attrs)
-        options["profile_fn"] = shape.profile_fn or shape.fn or attrs.fn or 10
+        options["profile_fn"] = shape.profile_fn if shape.profile_fn is not None else (shape.fn or attrs.fn or 10)
     else:
         if not rotational and (shape.h <= 0 or np.min(shape.scale) <= 0):
             raise UnsupportedSweep("The constant section uses a negative extent or collapsed scale")

@@ -16,7 +16,6 @@ import anchorscad.core as core
 from datatrees import datatree, dtfield
 from dataclasses import replace
 import anchorscad_lib.linear as l
-from anchorscad import path_mesh as _path_mesh
 from anchorscad.path_utils import remove_colinear_points
 from anchorscad.polyhedron_from_planes import (
     EmptyPolyhedron,
@@ -50,10 +49,8 @@ class UnableToFitCircleWithGivenParameters(Exception):
     
 class TooFewPointsInPath(Exception):
     '''There were too few points in the given path.'''
-    
-class MultiplePathPolygonBuilderNotImplemented(Exception):
-    '''Paths with multiple polygons are not implemented yet.'''
-    
+
+
 class PathElelementNotFound(Exception):
     '''The requested path element was not found.'''
 
@@ -2621,21 +2618,8 @@ class PathFactory(ABC):
         """Return (dx/dr, dy/dr, dposition/dr) at fixed segment name and t before transforms."""
 
     def boundaries(self, r: float) -> dict[Any, tuple[Any, float]]:
-        """Map stable feature keys to (segment name, t) at sampled outline vertices."""
+        """Map stable feature keys to (segment name, t) on retained outline segments."""
         return {}
-
-
-def _factory_boundaries(path, ring, selectors):
-    """Resolve declared features against the cleaned, consistently wound outline."""
-    indices = {}
-    for key, selector in selectors.items():
-        op, t = _surface_segment(path, selector)
-        point = op.position(t)
-        matches = np.flatnonzero(np.linalg.norm(ring - point, axis=1) <= EPSILON)
-        if len(matches) != 1:
-            raise ValueError(f"Boundary {key!r} must identify one retained outline vertex")
-        indices[key] = int(matches[0])
-    return indices
 
 
 def _factory_layer(factory, r):
@@ -2658,39 +2642,6 @@ def _factory_samples(shape, attrs):
             or not np.isfinite(values).all() or np.any(np.diff(values) <= 0)):
         raise ValueError("Factory samples must increase from 0 to 1 including both endpoints")
     return values
-
-
-def _factory_mesh(shape, renderer, rotational):
-    attrs = renderer.get_current_attributes()
-    path_attrs = shape.select_path_attrs(renderer) if rotational else shape.get_path_attributes(renderer)
-    rings, positions, boundaries = [], [], []
-    for r in _factory_samples(shape, attrs):
-        position, path = _factory_layer(shape.path, r)
-        contours = path._contours(path_attrs)
-        if len(contours) != 1:
-            raise ValueError("Factory layers require a single outline")
-        rings.append(_profile_ring(contours[0], position))
-        positions.append(position)
-        boundaries.append(_factory_boundaries(path, rings[-1], shape.path.boundaries(r)))
-        renderer.add_path(path)
-
-    extent = shape.angle if rotational else shape.h
-    loop = rotational and abs(abs(extent) - 360) <= EPSILON
-    if loop:
-        first, last = rings[0], rings.pop()
-        positions.pop()
-        shift = np.argmin(np.linalg.norm(last - first[0], axis=1))
-        if len(first) != len(last) or not np.allclose(
-                first, np.roll(last, -shift, axis=0), rtol=0, atol=EPSILON):
-            raise ValueError("Full turn requires matching factory outlines at the seam")
-        last_keys = {key: (idx - shift) % len(last) for key, idx in boundaries.pop().items()}
-        if last_keys != boundaries[0]:
-            raise ValueError("Full turn requires matching factory boundaries at the seam")
-    if rotational:
-        steps = np.diff([*positions, extent] if loop else positions)
-        if np.any(np.abs(steps) >= 180):
-            raise ValueError("Factory must sample rotation in steps smaller than 180 degrees")
-    return _layer_mesh(shape, rings, positions, extent, rotational, loop, boundaries)
 
 
 class _DefaultExtent(int):
@@ -2742,190 +2693,9 @@ def _profile_samples(shape, attrs):
     return points
 
 
-def _refine_profile(points, segments):
-    """Preserve every sampled corner while bounding the longest step."""
-    step = abs(points[-1, 1]) / segments
-    yield points[0]
-    for a, b in zip(points, points[1:]):
-        count = max(1, int(np.ceil(abs(b[1] - a[1]) / step - 1e-10)))
-        if count > 1:
-            yield from np.linspace(a, b, count + 1)[1:-1]
-        yield b
-
-
 def _area2(ring):
     x, y = (ring - ring[0]).T
     return np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))
-
-
-def _smooth_offsets(path, attrs):
-    """Exact parallel curves for tangent lines and arcs, including zero-radius joins."""
-    ops = path.ops[1:]
-    if path._modifies_contours() or not any(isinstance(op, PathBuilder._ArcTo) for op in ops):
-        return None
-    if not all(
-            isinstance(op, (PathBuilder._LineTo, PathBuilder._ArcTo)) for op in ops):
-        return None
-    if _vlen(ops[-1].lastPosition() - path.ops[0].lastPosition()) > EPSILON:
-        closing = PathBuilder._LineTo(point=path.ops[0].lastPosition(), prev_op=ops[-1],
-                                      path_modifier=path.path_modifier)
-        path = replace(path, ops=path.ops + (closing,))
-        ops = path.ops[1:]
-    if any(op.direction_normalized(1) is None for op in ops):
-        return None
-    if any(_vlen(a.direction_normalized(1) - b.direction_normalized(0)) > EPSILON
-           for a, b in zip(ops, ops[1:] + ops[:1])):
-        return None
-    points, _, mapping = replace(path, reverse=False).polygon_with_maps(attrs)
-    points = points[1:]  # The closing sample replaces the move.
-    sign = np.sign(_area2(points))
-    tangents = np.array([m.op.direction_normalized(m.t) for m in mapping[1:]])
-    normals = sign * tangents[:, ::-1] * [1, -1]
-    arcs = [op.arcto for op in ops if isinstance(op, PathBuilder._ArcTo)]
-
-    def offset(distance):
-        for arc in arcs:
-            if arc.radius + sign * np.sign(arc.sweep_angle) * distance < -EPSILON:
-                raise ValueError("Profile offset would invert an arc")
-        ring = points + distance * normals
-        keep = np.linalg.norm(ring - np.roll(ring, 1, axis=0), axis=1) > EPSILON
-        return ring[keep]
-
-    return offset
-
-
-def _profile_ring(ring, position):
-    """Validate a single simple outline and normalize winding for the tessellator."""
-    if (len(ring) < 3 or not np.isfinite(ring).all()
-            or np.any(np.linalg.norm(ring - np.roll(ring, 1, axis=0), axis=1) <= EPSILON)):
-        raise ValueError(f"Degenerate profile outline at {position}")
-    area = _area2(ring)
-    section = _section([ring])
-    if (abs(area) <= EPSILON**2 or section.num_contour() != 1
-            or not np.isclose(abs(area), 2 * section.area(), rtol=1e-5, atol=EPSILON**2)):
-        raise ValueError(f"Degenerate or self-intersecting profile outline at {position}")
-    return ring if area > 0 else ring[::-1]
-
-
-def _matching_strip(a, start_a, b, start_b):
-    """Preserve corresponding corners when one ring is a scaled copy of the other."""
-    if len(a) != len(b):
-        return None
-    # Polygon offsetting can cycle the first vertex. Remove translation and
-    # uniform scale before matching, since nearest neighbours can cross corners.
-    a = a - a.mean(axis=0)
-    b = b - b.mean(axis=0)
-    a /= np.linalg.norm(a)
-    b /= np.linalg.norm(b)
-    shift = np.argmin(np.linalg.norm(b - a[0], axis=1))
-    if not np.allclose(a, np.roll(b, -shift, axis=0), rtol=0, atol=1e-8):
-        return None
-    i = np.arange(len(a))
-    j = (i + shift) % len(b) + start_b
-    i += start_a
-    ni, nj = np.roll(i, -1), np.roll(j, -1)
-    return np.vstack((np.column_stack((i, ni, j)), np.column_stack((ni, nj, j))))
-
-
-def _profile_faces(rings, loop, reverse, boundaries=None):
-    starts = np.cumsum([0] + [len(ring) for ring in rings[:-1]]).tolist()
-    faces = []
-    for i in range(len(rings) if loop else len(rings) - 1):
-        j = (i + 1) % len(rings)
-        args = rings[i], starts[i], rings[j], starts[j]
-        pairs = []
-        if boundaries is not None:
-            a, b = boundaries[i], boundaries[j]
-            pairs = [(a[key], b[key]) for key in a if key in b]
-        strip = None if pairs else _matching_strip(*args)
-        if strip is None:
-            try:
-                strip = _path_mesh.tesselate_between_paths(*args, boundaries=pairs)
-            except AssertionError as error:
-                raise ValueError("Cannot connect adjacent profile outlines") from error
-        if len(strip) != len(rings[i]) + len(rings[j]):
-            raise ValueError("Incompatible profile outlines")
-        faces.extend(strip)
-    if not loop:
-        faces.extend(m3d.triangulate([rings[0].copy()])[:, ::-1])
-        faces.extend(m3d.triangulate([rings[-1].copy()]) + starts[-1])
-    faces = np.asarray(faces, dtype=int)
-    return faces[:, ::-1] if reverse else faces
-
-
-def _profile_mesh(shape, renderer, rotational):
-    """Connect rings in outline coordinates, then place them in the sweep."""
-    attrs = renderer.get_current_attributes()
-    samples = _profile_samples(shape, attrs)
-    extent = samples[-1, 1]
-    loop = rotational and abs(abs(extent) - 360) <= EPSILON
-    if rotational:
-        path_attrs = shape.select_path_attrs(renderer)
-        segments = max(4, int(np.ceil(abs(extent) * (shape.fn or attrs.fn or 16) / 360)))
-        if loop and abs(samples[0, 0] - samples[-1, 0]) > EPSILON:
-            raise ValueError("Full turn requires matching profile offsets at the seam")
-    else:
-        path_attrs = shape.get_path_attributes(renderer)
-        segments = shape.slices if shape.twist else 1
-        if segments < 1:
-            raise ValueError("Profile requires positive slices")
-
-    path = shape.path
-    original, ranges, _ = path.polygons_with_map_ops(path_attrs)
-    if ranges is not None or len(original) < 3:
-        raise ValueError("Profile requires a single outline")
-    base = path._clean_rings(original.copy(), None, path_attrs)
-    if len(base) != 1:
-        raise ValueError("Profile requires a single outline")
-    _profile_ring(base[0], 0)
-    smooth = _smooth_offsets(path, path_attrs)
-    modifier = path.path_modifier or PathModifier()
-    layers = list(_refine_profile(samples, segments))
-    if loop:
-        layers.pop()
-    rings = []
-    for distance, position in layers:
-        if smooth:
-            ring = smooth(distance)
-        else:
-            layer = replace(path, path_modifier=modifier.add_offset(distance))
-            contours = layer._clean_rings(original.copy(), None, path_attrs)
-            if len(contours) != 1:
-                raise ValueError(f"Expected one outline after offset at {position}")
-            ring = contours[0]
-        rings.append(_profile_ring(ring, position))
-    return _layer_mesh(shape, rings, [p for _, p in layers], extent, rotational, loop)
-
-
-def _layer_mesh(shape, rings, positions, extent, rotational, loop, boundaries=None):
-    """Stitch in the local plane, then transform each ring by its physical position."""
-    if rotational:
-        side = np.sign(rings[0][0, 0])
-        if any(np.min(side * ring[:, 0]) <= EPSILON for ring in rings):
-            raise ValueError("Sweep layers must stay strictly on one side of the axis")
-    else:
-        scales = 1 + np.asarray(positions)[:, None] / extent * (np.asarray(shape.scale) - 1)
-        if not np.isfinite(scales).all() or np.min(scales) <= 0:
-            raise ValueError("Sweep requires positive scale")
-    reverse = extent * side > 0 if rotational else extent < 0
-    faces = _profile_faces(rings, loop, reverse, boundaries)
-    points = []
-    for ring, position in zip(rings, positions):
-        if rotational:
-            a = np.deg2rad(position)
-            x, y = ring.T
-            points.append(np.column_stack((x * np.cos(a), x * np.sin(a), y)))
-        else:
-            r = position / extent
-            a = np.deg2rad(-shape.twist * r)
-            c, s = np.cos(a), np.sin(a)
-            xy = (ring @ np.array([[c, s], [-s, c]])) * (1 + r * (np.asarray(shape.scale) - 1))
-            points.append(np.column_stack((xy, np.full(len(xy), position))))
-    points = np.vstack(points)
-    a, b, c = points[faces].transpose(1, 0, 2)
-    if np.any(np.linalg.norm(np.cross(b - a, c - a), axis=1) <= EPSILON**2):
-        raise ValueError("Degenerate triangle in profiled extrusion")
-    return points, faces
 
 
 def _profile_at(samples, position):
@@ -2996,16 +2766,14 @@ class ExtrudedShape(core.Shape):
     def _has_layers(self):
         return isinstance(self.path, PathFactory) or self.profile is not None
 
-    def _layer_geometry(self, renderer, rotational):
-        build = _factory_mesh if isinstance(self.path, PathFactory) else _profile_mesh
-        return build(self, renderer, rotational)
-
     def _backend_path_extrusion(self, renderer, rotational):
         from ._path_extrusion import UnsupportedSweep, path_extrusion
 
         try:
             return path_extrusion(self, renderer, rotational=rotational)
         except UnsupportedSweep:
+            if self._has_layers():
+                raise
             return None
 
     def _anchor_path(self, r=None):
@@ -3280,29 +3048,6 @@ class PolyhedronBuilder:
         
     def get_points_3d(self):
         return tuple(p.A3 for p in self.points)
-    
-    @classmethod
-    def create_builders_from_paths(cls, points_paths):
-        points = points_paths[0]
-        paths = None if len(points_paths) == 1 else points_paths[1]
-        
-        builders = []
-        # paths can be a single path or be a collection of paths.
-        if paths is None or len(paths) == 0:
-            builders.append(cls(
-                PolyhedronBuilderContext(
-                    points,
-                    tuple(i for i in range(len(points))))))
-        else:
-            if isinstance(paths[0], Iterable):
-                for path in paths:
-                    builders.append(cls(
-                        PolyhedronBuilderContext(points, path)))
-            else:
-                builders.append(cls(
-                    PolyhedronBuilderContext(points, path)))
-
-        return builders
 
 
 class _ExtrusionPolyhedron(posc.Polyhedron):
@@ -3346,146 +3091,6 @@ def _swept_model(model, rings, transforms, direction, loop=False):
                 body = model.Difference()(body, *(sweep(hole) for hole in holes))
             solids.append(body)
     return solids[0] if len(solids) == 1 else model.Union()(*solids)
-
-
-class PathGenerator:
-    '''Interface for a path generator. The PathGenerator controls the tesselation
-    resolution along the path.'''
-    
-    def get_r_generator(self, metadata):
-        '''Returns an iterable for the 'r' value, a value between 0 and 1 that
-        describes how far along the extrusion the path is.'''
-        raise NotImplementedError
-    
-    def get_polygons_at(self, r):
-        '''Returns the 'polygons' (the result of Path.polygons()) for a given r
-        where r is between 0 and 1.'''
-        raise NotImplementedError
-
-
-@datatree
-class BasicPathGenerator(PathGenerator):
-    '''Provides an isomorphic path.'''
-    path: Path
-    polygons: tuple=dtfield(init=False)
-    
-    def get_r_generator(self, metadata):
-        rings = self.path._contours(metadata)
-        self.polygons = _indexed(rings) if rings else (np.empty((0, 2)), ())
-        if len(self.polygons) == 1:
-            self.polygons = self.polygons + (None,)
-        fn = metadata.fn
-        return (i / fn for i in range(fn + 1))
-    
-    def get_polygons_at(self, r):
-        return self.polygons
-
-
-@datatree
-class Polyhedron2BuilderContext:
-    path_generator: PathGenerator
-    metadata: object
-    
-    def get_paths(self):
-        return ((r,) + self.path_generator.get_polygons_at(r) 
-                for r 
-                in self.path_generator.get_r_generator(self.metadata))
-
-
-
-@datatree
-class Polyhedron2Builder:
-    ctxt: Polyhedron2BuilderContext
-    xform_function: FunctionType
-    
-    def __post_init__(self):
-        self.points = []
-        self.index_paths = []
-        self.faces = []
-    
-    def make_open(self):
-        self.make_body()
-        self.faces.append(self.index_paths[0])
-        self.faces.append(list(reversed(self.index_paths[-1])))
-        
-    def make_closed(self):
-        self.make_body()
-        self.make_face(self.index_paths[-1], self.index_paths[0])
-        
-    def make_body(self):
-        for r, points, paths in self.ctxt.get_paths():
-            if not paths:
-                paths = (tuple(range(len(points))),)
-                
-            if len(paths) != 1:
-                raise MultiplePathPolygonBuilderNotImplemented()
-            
-            offset_indexes = len(self.points)
-            self.index_paths.append(
-                tuple(i + offset_indexes for i in paths[0]))
-                
-            xform = self.xform_function(r)
-            self.points.extend(xform * p for p in points)
-            
-            if len(self.index_paths) > 1:
-                self.make_face_from_last_polys()
-                
-    def make_face_from_last_polys(self):
-        self.make_face(self.index_paths[-2], self.index_paths[-1])
-
-    def make_face(self, path1, path2):
-        face = list(path1)
-        face.extend(list(reversed(path2)))
-        face.append(path1[-1])
-        self.faces.append(face)
-
-class LinearExtrudeTransformGenerator:
-    scale: List[float]=(1.0, 1.0)
-    twist_degrees: float=None
-    twist_radians: float=None
-    
-    def __call__(self, r):
-        return (l.tranZ(self.h * r) 
-                * l.scale((1 + (self.scale[0] - 1) * r, 
-                           1 + (self.scale[1] - 1) * r, 
-                           1))) 
-
-
-class RotateExtrudeTransformGenerator:
-    scale: List[float]=(1.0, 1.0)
-    twist_degrees: float=None
-    twist_radians: float=None
-    
-    def __call__(self, r):
-        return (l.tranZ(self.h * r) 
-                * l.scale((1 + (self.scale[0] - 1) * r, 
-                           1 + (self.scale[1] - 1) * r, 
-                           1))) 
-
-
-def test():
-    SCALE = 2
-    path = (PathBuilder(multi=True)
-            .move([0, 0])
-            .line([100 * SCALE, 0], 'linear')
-            .spline([[150 * SCALE, 100 * SCALE], [20 * SCALE, 100 * SCALE]],
-                     name='curve', cv_len=(0.5,0.4), angle=(90,), rel_len=0.8)
-            .line([0, 100 * SCALE], 'linear2')
-            .line([0, 0], 'linear3')
-            
-            .move([10, 10])
-            .line([11, 10])
-            .line([11, 11])
-            .move([20, 10])
-            .line([21, 10])
-            .line([21, 11])
-            .build())
-    
-    pg = BasicPathGenerator(path)
-    md = core.EMPTY_ATTRS.with_fn(10)
-    p2bc = Polyhedron2BuilderContext(pg, md)
-    for r, points, paths in p2bc.get_paths():
-        print(f'r={r}, points={points}, paths={paths}') 
 
 
 def _twisted_groove_example():
@@ -3844,8 +3449,6 @@ class LinearExtrude(ExtrudedShape):
 
             manifold = node.renderObj(M3dRenderer()).get_solid_manifold()
             return np.asarray(manifold.bounding_box()).reshape(2, 3)
-        if self._has_layers():
-            return self._layer_geometry(renderer, rotational=False)[0]
         polygons = self.path._contours(self.get_path_attributes(renderer))
         if self.twist and polygons:
             # Native extrusion may tessellate between our explicit layers.
@@ -3944,10 +3547,6 @@ class LinearExtrude(ExtrudedShape):
         node = self._backend_path_extrusion(renderer, rotational=False)
         if node is not None:
             renderer.add(node)
-            return renderer
-        if self._has_layers():
-            points, faces = self._layer_geometry(renderer, rotational=False)
-            renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
             return renderer
         rings = self.path._contours(self.get_path_attributes(renderer))
         renderer.add(_swept_model(renderer.model, rings, self.generate_transforms(), self.h > 0))
@@ -4467,10 +4066,6 @@ class RotateExtrude(ExtrudedShape):
         if node is not None:
             renderer.add(node)
             return renderer
-        if self._has_layers():
-            points, faces = self._layer_geometry(renderer, rotational=True)
-            renderer.add(_polyhedron(renderer.model, points.tolist(), faces.tolist()))
-            return renderer
         rings = self.path._contours(self.select_path_attrs(renderer))
         if not rings:
             return renderer.add(renderer.model.Union())
@@ -4670,6 +4265,5 @@ class RotateExtrude(ExtrudedShape):
 MAIN_DEFAULT=core.ModuleDefault(all=2, write_stl_mesh_files=False)
 
 if __name__ == "__main__":
-    #test()
     core.anchorscad_main(False)
     

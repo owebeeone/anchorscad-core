@@ -146,7 +146,7 @@ with the rotation axis are unsupported. The outline can close implicitly.
 Profiled sweeps always use a polyhedron.
 
 Profile sampling uses the renderer's attributes, then `fn`, then `profile_fn`.
-Individual path operations retain their own sampling settings. Use `path_fn`
+Individual profile operations can override the sample count. Use `path_fn`
 for the outline. Twist `slices` and angular resolution add samples between
 profile points. Increase resolution for fast changes to avoid intersecting
 side faces.
@@ -176,10 +176,9 @@ whose tangent you want. These anchors use the continuous paths, so a coarse
 mesh can differ slightly. Choose surviving edges away from trimmed corners.
 
 `edge` still accepts a height or angle when it selects one point on the
-sampled profile. A ledge or multiple offsets at the same position raises
+analytic profile. A ledge or multiple offsets at the same position raises
 `ValueError`. Use `profile=(segment, t)` to select the branch, or `apply_offset=False`
-for the underlying outline. Set `profile_fn` or `fn` explicitly when matching
-edge anchors to sampled curves because anchors have no renderer context.
+for the underlying outline.
 
 See [two complete examples](docs/profiled_extrusions.py) for a box with
 11 mm fillets and a 24-rib torus with major radius 36 mm and tube radius
@@ -202,16 +201,16 @@ shoulder = torus.at("azimuth", "top", az_angle=45, r=0.37)
 
 Implement all three methods.
 
-- `samples(attrs, *, twist=0, scale=(1, 1), slices=1)` yields the exact
-  parameters to render, strictly increasing from 0 through 1. Include corners,
-  ledges and turning points. The factory decides how many steps a twist needs.
-  Keep each angular step below 180°. Core never adds intermediate layers.
+- `samples(attrs, *, twist=0, scale=(1, 1), slices=1)` yields required
+  parameters in strictly increasing order from 0 through 1. Include corners,
+  ledges and turning points. Python OpenSCAD can insert intermediate layers
+  to meet the twist, angular and chord error settings.
 - `layer(r)` returns `(position, path)` at any parameter in that interval.
   Position starts at zero and ends at the height in mm or sweep angle in
   degrees. It can repeat or reverse. The path describes one local outline.
   Keep segment names consistent across layers. For a full turn, return the same
-  sampled outline at both endpoints. Core connects the last distinct ring back
-  to the first with the same stitcher used for offset profiles.
+  outline and named features at both endpoints so Python OpenSCAD can
+  close the seam.
 - `derivative(r, name, t)` returns `(dx/dr, dy/dr, dposition/dr)` at fixed
   segment name and parameter `t`, before twist, XY scaling or revolution.
   For a constant square swept linearly to height `H`, return `(0, 0, H)`.
@@ -234,8 +233,8 @@ def boundaries(self, r):
     return {"left": ("tube", 0), "right": ("tube", 1)}
 ```
 
-Each key identifies a feature. Its `(segment, t)` must locate a vertex
-retained after outline cleanup. Use distinct vertices in matching cyclic
+Each key identifies a feature on a retained segment. The backend inserts
+a vertex at `(segment, t)` if needed. Use distinct vertices in matching cyclic
 order. The stitcher connects keys shared by both layers and restricts
 nearest-point matching to the spans between those connections. When a
 feature disappears, omit its key. With no common keys the usual stitching
@@ -243,16 +242,25 @@ applies. A full turn needs the same features at the same locations at
 both endpoints.
 
 The example winds the spiral 24 times over 12 ribs. The tube radius
-varies from 45 to 55 mm, scaling its arc
-resolution from 65 to 79 edges. The bead keeps 33 edges. Its section
+varies from 45 to 55 mm. Use `path_fn` for the tube arc resolution in
+the solid. The bead keeps 33 edges. Its section
 approximates a round bead using the local tube radius at each slice.
 
 ### Using the analytic extrusion backend
 
-With current local checkouts of Python OpenSCAD, pythonopenscad-path and
-pythonopenscad-lofter installed, AnchorSCAD sends factory sweeps,
-offset-profile sweeps, and compatible constant-section polyhedron sweeps
-to Python OpenSCAD. Existing AnchorSCAD builders and anchors keep their
+Factory and offset-profile meshes require Python OpenSCAD with analytic
+`path=` support, pythonopenscad-path with factory sampling, and
+pythonopenscad-lofter with `loft_solid`. The minimum Python OpenSCAD version
+in the package metadata alone does not guarantee these APIs. From a directory
+containing compatible local checkouts, install them in the Core environment
+with the following command.
+
+```sh
+python -m pip install -e ./pythonopenscad-path -e ./pythonopenscad-lofter -e ./pythonopenscad -e ./anchorscad-core
+```
+
+Python OpenSCAD builds these sweeps and compatible constant-section
+polyhedron sweeps. Existing AnchorSCAD builders and anchors keep their
 interfaces. The adapter translates lines, circular arcs, and quadratic and
 cubic Béziers. The Paths document still records the original operations,
 their call sites, and the graph locations where the outlines are used.
@@ -274,10 +282,12 @@ with `KeyError` or `NotImplementedError`, and that corner uses a face normal.
 Direct preview and GLB use the supplied corner normals, including separate
 normals on the two sides of a crease.
 
-The compatibility mesh route is still used with installations that lack
-the analytic APIs and for legacy inputs outside the adapter's coverage,
-such as contour trimming and collapsed constant-section scales. The
-browser viewer's formats are independent of this geometry handoff.
+Only constant-section meshes retain a Core fallback for older installations,
+contour trimming and collapsed scales. Layered meshes report missing backend
+support at render time. They reject `trim_negx` and factory outlines with
+non-round offsets. For direct ring stitching, use
+`pythonopenscad_lofter.tesselate_between_paths` in place of the removed
+`anchorscad.path_mesh` implementation.
 
 ## `anchorscad_main()`
 All AnchorSCAD shape modules should include the following lines at the end of the

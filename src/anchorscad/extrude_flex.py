@@ -1,24 +1,17 @@
-'''
+"""Offset helpers, bevel profiles and constant-section flexible extrusions.
+
 Created on 27 Jan 2024
 
 @author: gianni
-
-Extrusion shapes and Path tools for per layer flexible extrusions in a similar vein 
-to LinearExtrude and RotateExtrude in extrude.py.
-
-LinearFlexExtrude and RotateFlexExtrude allow for per layer parameters to define
-the extrusion process.
-
-'''
+"""
 
 import anchorscad.core as core
 from datatrees import datatree, dtfield
-from anchorscad.extrude import ExtrudedShape, Path, PathBuilder, PolyhedronBuilder, _polygon, _swept_model, \
+from anchorscad.extrude import ExtrudedShape, Path, PathBuilder, _polygon, _swept_model, \
     LinearExtrude, UnknownOperationException, MappedPolygon
 import anchorscad_lib.linear as l
 
 import numpy as np
-from typing import List, Tuple, Callable
 import manifold3d as m3d
 
 
@@ -80,28 +73,6 @@ def make_offset_polygon2d(path: Path, size: float, offset_type: OffsetType,
                             miter_limit=0.1, circular_segments=segments)
     return maker.offset_polygon(size)
 
-
-@datatree
-class ExtrudeLayerParams:
-    '''Per layer extrusion parameters.'''
-    a: tuple = dtfield(doc='The anchor specifier for this layer.')
-    z: float = dtfield(doc='The z location of the layer.')
-    twist: float = dtfield(doc='The twist of the layer in degrees.')
-    scale: float = dtfield(doc='The scale of the layer in X and Y.')
-    path: Path = dtfield(doc='The path of the layer. Note that there may be'
-                         + 'a transformation applied to the path to get points.')
-    polygon: List[List[float]] = dtfield(doc='The polygon of the layer.')
-
-class ParamtericExtrusionIf:
-    '''A supplier of Path and polygons for per layer extrusion.'''
-    
-    def get_layer_count(self) -> int:
-        '''Returns the number of layers.'''
-        raise NotImplementedError()
-    
-    def get_layer(self, i: int) -> Tuple[ExtrudeLayerParams, Path, List[List[float]]]:
-        '''Returns the path for the given parameters.'''
-        raise NotImplementedError()
 
 class OffsetProfile:
     '''A Path builder for an offset profile.'''
@@ -168,95 +139,6 @@ class BevelledProfile(OffsetProfile):
                 builder.line((-self.r_top, self.h), 'top_bevel_line', metadata=self.metadata)
         
         return builder.build()
-    
-    
-class PathGeneratorIf:
-    
-    def init_processor(self, metadata: core.ModelAttributes) -> 'ParamtericExtrusionProcessorIf':
-        '''Generates a processor for the given metadata.'''
-        raise NotImplementedError()
-    
-@datatree
-class LayerData:
-    '''Data for a layer.'''
-    h: float=dtfield(doc='The height of the layer.')
-    polygon: List[List[float]]=dtfield(doc='The polygon of the layer.')
-
-
-class ParamtericExtrusionProcessorIf:
-    def get_polygon(self, k: int) -> LayerData:
-        '''Returns the polygon for the given index.'''
-        raise NotImplementedError()
-    
-    def get_count(self) -> int:
-        '''Returns the number of paths.'''
-        raise NotImplementedError()
-    
-    def get_z_extents(self) -> Tuple[float, float]:
-        '''Returns the z extents of the paths.'''
-        raise NotImplementedError()
-    
-    def get_x_extents(self) -> Tuple[float, float]:
-        '''Returns the x extents of the paths.'''
-        raise NotImplementedError()
-
-
-@datatree
-class ParamtericExtrusionProcessorBasic(ParamtericExtrusionProcessorIf):
-    
-    parametric_extrusion: ParamtericExtrusionIf = dtfield(doc='The parametric extrusion.')
-    
-    metadata: core.ModelAttributes = dtfield(None, doc='The metadata to use for the extrusions.')
-    
-    mapped_poly: MappedPolygon = dtfield(self_default=lambda s: MappedPolygon(s.path, s.metadata))
-    
-    offset_type: OffsetType = dtfield(PathOffsetMaker.OFFSET_ROUND, doc='The type of offset to apply.')
-    path_gen: PathOffsetMaker = dtfield(
-        self_default=lambda s: PathOffsetMaker(mapped_poly=s.mapped_poly, offset_type=s.offset_type))
-    
-    #path: Path = dtfield(doc='The path to extrude.')
-    
-    
-    
-    def get_polygon(self, k: int) -> LayerData:
-        '''Returns the polygon for the given index.'''
-        
-        
-        
-        return LayerData()
-
-            
-    def get_count(self) -> int:
-        return len(self.points)
-    
-    def get_z_extents(self) -> Tuple[float, float]:
-        '''Returns the z extents of the paths.'''
-        raise NotImplementedError()
-    
-    def get_x_extents(self) -> Tuple[float, float]:
-        '''Returns the x extents of the paths.'''
-        raise NotImplementedError()
-    
-@datatree
-class ParamtericExtrusionOffsetPath(ParamtericExtrusionIf):
-    '''A basic flex extrusion implementation.'''
-    
-    bevel_profile: BevelledProfile = dtfield(doc='The bevel profile.')
-    path_gen: PathGeneratorIf = dtfield(doc='The path generator.')
-    twist_gen: Callable[[float], float] = dtfield(doc='The twist generator.')
-    scale_gen: Callable[[float], Tuple[float, float]] = dtfield(doc='The scale generator.')
-    points_gen: Callable[[float, List[List[float]]], List[List[float]]] = dtfield(doc='The points generator.')
-    
-    def init_processor(self, metadata: core.ModelAttributes) -> ParamtericExtrusionProcessorIf:
-        return ParamtericExtrusionProcessorBasic(self, metadata)
-    
-    def get_layer_count(self) -> int:
-        '''Returns the number of layers.'''
-        raise NotImplementedError()
-    
-    def get_layer(self, i: int) -> Tuple[ExtrudeLayerParams, Path, List[List[float]]]:
-        '''Returns the path for the given parameters.'''
-        raise NotImplementedError()
 
 
 @core.shape
@@ -285,37 +167,7 @@ class BevelProfileShapeTest(core.CompositeShape):
         maker = shape.solid('test').at()
         return maker
 
-@datatree
-class BevelProfilePolyhedronBuilderContext:
-    builder: 'BevelProfilePolyhedronBuilder'
-    metadata: core.ModelAttributes
-    points: List[List[float]]
 
-@datatree
-class BevelProfilePolyhedronBuilder:
-    '''A builds a polyhedron using a profile.'''
-    
-    bevel_path_builder_node: core.Node = dtfield(
-        core.ShapeNode(BevelledProfile),
-        doc='The path builder for the extrusion profile.')
-    bevel_path: Path = dtfield(self_default=lambda s: s.path_builder_node().build(), 
-                         doc='The path to extrude.')
-    
-    pbuilder: PolyhedronBuilder = dtfield(
-        default_factory=PolyhedronBuilder, init=False, doc='The polyhedron builder.')
-    
-    def __post_init__(self):
-        self.bevel_path = self.bevel_path_builder_node().build()
-
-    def _get_polygon_for_layer(self, layer: int) -> List[List[float]]:
-        pass
-        
-
-    def get_points_and_faces(self) -> Tuple[List[List[float]], List[List[int]]]:
-        '''Returns the points and faces of the polyhedron.'''
-        raise NotImplementedError()
-
-#@core.shape
 @datatree
 class LinearFlexExtrude(ExtrudedShape):
     '''Generates a linear extrusion of a given Path.'''

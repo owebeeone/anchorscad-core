@@ -40,6 +40,15 @@ def profile(*rings, modifier=None, reverse=False):
     return builder.build()
 
 
+def sweep_mesh(shape, attrs=ad.EMPTY_ATTRS):
+    """Extract indexed geometry from the rendered solid, merging normal splits."""
+    from pythonopenscad._analytic_extrude import scad_mesh
+
+    result = render(shape.solid('sample').at(), initial_attrs=attrs)
+    result.build_mesh()
+    return scad_mesh(result.rendered_shape_mesh.get_solid_manifold())
+
+
 def solid_for(shape):
     model = render(shape.solid('sample').at()).rendered_shape
     solid = model.renderObj(M3dRenderer()).get_solid_manifold()

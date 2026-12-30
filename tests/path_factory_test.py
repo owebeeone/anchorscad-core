@@ -7,8 +7,7 @@ import pytest
 
 import anchorscad as ad
 from anchorscad import graph_model
-from anchorscad.extrude import _factory_mesh
-from tests.extrusion_geometry_test import check_solid, solid_for
+from tests.extrusion_geometry_test import check_solid, solid_for, sweep_mesh
 
 examples = run_path(str(Path(__file__).parents[1] / 'docs' / 'path_factory.py'))
 RibbedTube = examples['RibbedTube']
@@ -39,17 +38,6 @@ class Square(ad.PathFactory):
         return 0, 0, 2 * r * self.extent
 
 
-class Capture:
-    def __init__(self):
-        self.paths = []
-
-    def add_path(self, path):
-        self.paths.append(path)
-
-    def get_current_attributes(self):
-        return ad.EMPTY_ATTRS.with_fn(11).with_fs(2)
-
-
 def test_required_contract():
     assert ad.PathFactory.__abstractmethods__ == {'layer', 'samples', 'derivative'}
 
@@ -66,15 +54,14 @@ def test_exact_schedule_and_physical_transforms():
     shape = ad.LinearExtrude(factory, twist=90, scale=(2, .5), slices=150,
                              fn=9, path_fn=3, use_polyhedrons=False)
     factory.evaluated.clear()
-    renderer = Capture()
-    vertices, _ = _factory_mesh(shape, renderer, False)
-    assert factory.evaluated == list(factory.schedule)
+    vertices, _ = sweep_mesh(shape, ad.EMPTY_ATTRS.with_fn(11).with_fs(2))
+    assert set(factory.schedule) <= set(factory.evaluated)
     attrs, twist, scale, slices = factory.settings
     assert (attrs.fn, attrs.fs, twist, scale, slices) == (9, 2, 90, (2, .5), 150)
-    assert len(renderer.paths) == 3
-    assert np.unique(vertices[:, 2]) == pytest.approx([0, .625, 10])
+    assert {0, .625, 10} <= set(vertices[:, 2])
     a = np.deg2rad(-90 / 16)
-    assert vertices[12] == pytest.approx([5 * np.cos(a) * 1.0625, 5 * np.sin(a) * .96875, .625])
+    expected = [5 * np.cos(a) * 1.0625, 5 * np.sin(a) * .96875, .625]
+    assert np.any(np.all(np.isclose(vertices, expected), axis=1))
     assert shape.has_anchor('front') and 'front' in shape.anchor_names()
     check_solid(solid_for(ad.LinearExtrude(Square(), use_polyhedrons=False)), 160)
 
@@ -161,18 +148,15 @@ def test_factory_conflicts_and_bad_seam():
 
 def test_changing_vertex_counts_and_negative_loop():
     class Changing(RibbedTube):
-        def layer(self, r):
-            position, path = super().layer(r)
-            if r == .5:
-                path = (ad.PathBuilder().move((46, 0))
-                        .arc_centre_sweep((36, 0), 180, name='top', metadata=ad.EMPTY_ATTRS.with_fn(6))
-                        .arc_centre_sweep((36, 0), 180, name='bottom', metadata=ad.EMPTY_ATTRS.with_fn(6))
-                        .build())
-            return position, path
+        def boundaries(self, r):
+            # Force an extra sample on one section of the periodic sweep.
+            return {'detail': ('top', .31)} if r == .5 else {}
 
-    shape = ad.RotateExtrude(Changing(-360, ribs=1), path_fn=8, use_polyhedrons=False)
-    points, faces = _factory_mesh(shape, Capture(), True)
-    assert len(points) == 15 * 16 + 12
+    shape = ad.RotateExtrude(Changing(-360, ribs=1), fn=16, path_fn=8, use_polyhedrons=False)
+    points, faces = sweep_mesh(shape)
+    angles = np.round(np.arctan2(points[:, 1], points[:, 0]), 8)
+    _, sizes = np.unique(angles, return_counts=True)
+    assert set(sizes) == {16, 17}
     assert len(faces) == 2 * len(points)
     solid = solid_for(shape)
     assert solid.genus() == 1 and solid.volume() > 0
@@ -181,26 +165,37 @@ def test_changing_vertex_counts_and_negative_loop():
 def test_spiral_creases_survive_ribbing_and_wraparound():
     spiral = run_path(str(Path(__file__).parents[1] / 'docs' / 'spiral_factory.py'))
     factory = spiral['RoundSpiralFactory'](turns=2, ribs=1, steps=12)
-    shape = ad.RotateExtrude(factory)
-    points, faces = _factory_mesh(shape, Capture(), True)
-    sizes = 33 + np.rint(72 * (1 + .1 * np.sin(np.arange(24) * np.pi / 12))).astype(int)
-    assert (sizes.min(), sizes.max()) == (98, 112)
-    assert len(points) == sum(sizes)
+    shape = ad.RotateExtrude(factory, fn=24, path_fn=16)
+    points, faces = sweep_mesh(shape)
     assert len(faces) == 2 * len(points)
-    starts = np.cumsum(np.r_[0, sizes[:-1]])
-    local = np.arange(len(points)) - np.repeat(starts, sizes)
-    tube_end = np.repeat(sizes - factory.facets, sizes)
-    tube = (local > 0) & (local < tube_end)
-    bead = local > tube_end
-    assert not np.any(tube[faces].any(axis=1) & bead[faces].any(axis=1))
+    # Recover each placed crease from its analytic endpoint, independent of
+    # backend refinement, vertex ordering and split normals.
+    theta = np.arctan2(points[:, 1], points[:, 0])
+    layers = np.unique(np.round((theta / (2 * np.pi)) % 1, 12))
+    assert len(layers) >= factory.steps * factory.turns
     edges = {(i, j) for tri in faces for i, j in zip(tri, np.roll(tri, -1))}
-    for ids in (starts, starts + sizes - factory.facets):
+    crease = np.zeros(len(points), dtype=bool)
+    for t in (0, 1):
+        ids = []
+        for r in layers:
+            angle, path = factory.layer(r)
+            x, z = path.get_node('tube').base_position(t)
+            a = np.deg2rad(angle)
+            expected = [x * np.cos(a), x * np.sin(a), z]
+            i, = np.flatnonzero(np.linalg.norm(points - expected, axis=1) < 1e-7)
+            ids.append(i)
+        crease[ids] = True
         for i, j in zip(ids, np.roll(ids, -1)):
             assert (i, j) in edges and (j, i) in edges
+    radius = np.hypot(np.hypot(points[:, 0], points[:, 1]) - factory.major, points[:, 2])
+    tube = np.isclose(radius, factory.tube + factory.rib * np.sin(theta))
+    bead = ~tube
+    assert bead.any() and np.all(tube[crease])
+    assert not np.any((tube & ~crease)[faces].any(axis=1) & bead[faces].any(axis=1))
     assert solid_for(shape).genus() == 1
 
 
-def test_missing_and_invalid_boundaries():
+def test_partial_interior_and_mismatched_seam_boundaries():
     class Partial(Square):
         def boundaries(self, r):
             return {'corner': ('front', 0)} if r == 0 else {}
@@ -211,7 +206,31 @@ def test_missing_and_invalid_boundaries():
         def boundaries(self, r):
             return {'middle': ('front', .5)}
 
-    with pytest.raises(ValueError, match='retained outline vertex'):
-        _factory_mesh(ad.LinearExtrude(Interior()), Capture(), False)
-    with pytest.raises(ValueError, match='boundaries at the seam'):
-        _factory_mesh(ad.RotateExtrude(Partial(360)), Capture(), True)
+    points, _ = sweep_mesh(ad.LinearExtrude(Interior()))
+    assert set(points[(points[:, 0] == 7) & (points[:, 1] == 0), 2]) == {0, .625, 10}
+    with pytest.raises(ValueError, match='features at the seam'):
+        solid_for(ad.RotateExtrude(Partial(360)))
+
+
+@pytest.mark.parametrize('kind', [ad.LinearExtrude, ad.RotateExtrude])
+def test_only_layered_meshes_require_analytic_backend(kind, monkeypatch):
+    from anchorscad import _path_extrusion
+
+    monkeypatch.setattr(_path_extrusion, '_backend', lambda model: None)
+    factory = Square(90)
+    _, outline = factory.layer(0)
+    offsets = ad.PathBuilder().move((0, 0)).line((0, 90)).build()
+    for shape in (kind(factory), kind(outline, profile=offsets)):
+        with pytest.raises(ImportError, match='pythonopenscad-path and pythonopenscad-lofter'):
+            solid_for(shape)
+    assert solid_for(kind(outline, use_polyhedrons=True)).volume() > 0
+
+
+def test_unsupported_layered_modifier_reports_original_error():
+    from dataclasses import replace
+
+    _, outline = Square().layer(0)
+    trimmed = replace(outline, path_modifier=ad.PathModifier(trim_negx=True))
+    offsets = ad.PathBuilder().move((0, 0)).line((0, 10)).build()
+    with pytest.raises(ValueError, match='trim'):
+        solid_for(ad.LinearExtrude(trimmed, profile=offsets))
