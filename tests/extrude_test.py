@@ -5,7 +5,6 @@ Created on 8 Jan 2021
 '''
 
 import os
-from anchorscad.extrude_flex import make_offset_polygon2d, PathOffsetMaker
 from anchorscad.runner import compare_generated
 import anchorscad.svg_renderer as sr
 import numpy as np
@@ -864,28 +863,25 @@ class ExtrudeTest(TestCase):
                           [0.,   0.]],))
 
     def testOffset(self):
-        path = self.makePathWithCentreSweep(90)
+        import pythonopenscad_path as native
+        from anchorscad._path_extrusion import _outline
 
-        result = make_offset_polygon2d(
-            path, 1, PathOffsetMaker.OFFSET_ROUND, MockMetaData())
-
-        # Manifold 4 evenly divides each round join. The previous snapshot
-        # used a different spacing and a backend-specific first vertex.
-        # Independently construct the unit-radius joins of this convex sector.
-        sector = path.cleaned_polygons(MockMetaData())[0]
-        edges = np.roll(sector, -1, axis=0) - sector
-        normals = np.arctan2(-edges[:, 0], edges[:, 1])
-        expected = []
-        for i, corner in enumerate(sector):
-            start = normals[i - 1]
-            sweep = (normals[i] - start) % (2 * np.pi)
-            steps = max(1, int(np.floor(sweep * MockMetaData.fn / (2 * np.pi) + 0.5)))
-            angles = np.linspace(start, start + sweep, steps + 1)
-            expected.extend(corner + np.column_stack((np.cos(angles), np.sin(angles))))
-
-        first = np.argmin(np.linalg.norm(result - expected[0], axis=1))
-        np.testing.assert_allclose(np.roll(result, -first, axis=0), expected,
-                                   atol=1e-6, rtol=0)
+        sector = self.makePathWithCentreSweep(90)
+        path, names, _ = _outline(sector, native, extrude.PathBuilder)
+        boundary = path.offset(1)
+        # The circular edge remains a single exact arc after expansion.
+        arc = native.SourceAddress(names['arc'], .5)
+        self.assertAlmostEqual(boundary.frame(arc).position.real, -10 * np.sqrt(2) - 1)
+        self.assertAlmostEqual(boundary.frame(arc).position.imag, 0)
+        pieces, = boundary.rings
+        self.assertEqual(len(pieces), 6)
+        joins = [piece for piece in pieces if piece.join_id is not None]
+        self.assertEqual(len(joins), 3)
+        corners = np.array([0j, -10 + 10j, -10 - 10j])
+        for join in joins:
+            points = np.array([sample.frame.position for sample in join.sample(fn=10)])
+            distances = np.abs(points[:, None] - corners)
+            np.testing.assert_allclose(distances.min(axis=1), 1)
 
     def svg_compare(self, filename: str, svgRenderer: sr.SvgRenderer):
         svg_str = svgRenderer.to_svg_string()

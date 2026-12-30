@@ -12,7 +12,7 @@ import pytest
 import anchorscad as ad
 from anchorscad import graph_model
 from anchorscad.extrude import MappedPolygon, PolyhedronBuilderContext
-from anchorscad.extrude_flex import LinearFlexExtrude, PathOffsetMaker, make_offset_polygon2d
+from anchorscad._path_extrusion import _outline
 from anchorscad.renderer import render
 from pythonopenscad.m3dapi import M3dRenderer
 
@@ -171,14 +171,18 @@ def test_offset_erases_profile():
     assert len(path.cleaned_polygons(ATTRS)) == 0
 
 
-@pytest.mark.parametrize('cached', [False, True], ids=['function', 'maker'])
-def test_flex_round_offset(cached):
-    path = profile(square(2, 0, 4))
-    if cached:
-        maker = PathOffsetMaker(MappedPolygon(path, ATTRS))
-        ring = maker.offset_polygon(1)
-    else:
-        ring = make_offset_polygon2d(path, 1, PathOffsetMaker.OFFSET_ROUND, ATTRS)
+def analytic_outline(path):
+    import pythonopenscad_path as native
+
+    return _outline(path, native, ad.PathBuilder)[0]
+
+
+def test_round_offset():
+    path = profile(square(2, 0, 4), modifier=ad.PathModifier.with_offset(1))
+    boundary = analytic_outline(path)
+    pieces, = boundary.sample(fn=FN // 4)
+    ring = [sample.frame.position for piece in pieces for sample in piece[:-1]]
+    ring = np.column_stack((np.real(ring), np.imag(ring)))
     # Every point lies on a unit arc around the nearest original corner.
     distances = np.linalg.norm(np.asarray(ring)[:, None, :] - square(2, 0, 4), axis=2)
     np.testing.assert_allclose(distances.min(axis=1), 1, atol=1e-6)
@@ -280,10 +284,9 @@ def test_cut_plane_intersection(poly, distance, volume):
     assert solid.volume() == pytest.approx(volume, abs=1e-6)
 
 
-def test_flex_contraction():
-    maker = PathOffsetMaker(MappedPolygon(profile(square(2, 0, 4)), ATTRS))
-    ring = maker.offset_polygon(-0.6)
-    assert m3d.CrossSection([ring]).bounds() == pytest.approx((2.6, 0.6, 5.4, 3.4))
+def test_analytic_contraction():
+    path = analytic_outline(profile(square(2, 0, 4)))
+    np.testing.assert_allclose(path.offset(-.6).bounds(), ((2.6, .6), (5.4, 3.4)))
 
 
 @pytest.mark.parametrize('angle', [-360, -90, 90, 360])
@@ -309,20 +312,17 @@ def test_island_inside_hole(sweep):
     sweep(path, area=24, first_moment=120, components=2)
 
 
-def test_flex_hollow(poly):
+def test_linear_hollow(poly):
     path = profile(square(2, 0, 4), square(3, 1, 2)[::-1])
-    check_solid(solid_for(LinearFlexExtrude(path=path, h=2, use_polyhedrons=poly)), 24)
+    check_solid(solid_for(ad.LinearExtrude(path=path, h=2, use_polyhedrons=poly)), 24)
 
 
-def test_single_ring_flex_rejects_lost_contours():
-    path = profile(square(2, 0, 4), square(3, 1, 2)[::-1])
-    with pytest.raises(ValueError, match='single input contour'):
-        PathOffsetMaker(MappedPolygon(path, ATTRS)).offset_polygon(0.2)
-    maker = PathOffsetMaker(MappedPolygon(profile(square(2, 0, 4)), ATTRS))
-    with pytest.raises(ValueError, match='got 0'):
-        maker.offset_polygon(-3)
-    # A collapsed offset must not replace the original cached section.
-    np.testing.assert_allclose(m3d.CrossSection([maker.offset_polygon(0)]).bounds(), (2, 0, 6, 4))
+def test_analytic_offset_preserves_holes_and_source_after_collapse():
+    hollow = analytic_outline(profile(square(2, 0, 4), square(3, 1, 2)[::-1]))
+    assert len(hollow.offset(.2).rings) == 2
+    path = analytic_outline(profile(square(2, 0, 4)))
+    assert not path.offset(-3).rings
+    np.testing.assert_allclose(path.offset(0).bounds(), ((2, 0), (6, 4)))
 
 
 def test_transformed_multi_path_with_metadata(sweep):
