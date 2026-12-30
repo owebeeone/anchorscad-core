@@ -243,8 +243,14 @@ def path_extrusion(shape, renderer, *, rotational):
                 raise UnsupportedSweep("The rotation uses a legacy zero or overlong angle")
             segments = max(4, int(magnitude * (outline_attrs.fn or 16) / 360))
             options["_fn"] = math.floor(360 * segments / magnitude)
-        if any(getattr(op, "meta_data", None) and op.meta_data.fn
-               and op.meta_data.fn != options["path_fn"] for op in shape.path.ops):
+        for op in shape.path.ops:
+            local = getattr(op, "meta_data", None)
+            if not local or not local.fn or local.fn == options["path_fn"]:
+                continue
+            # _line_segment encodes local straight-edge subdivisions as
+            # source spans. Curves still share the global sampling count.
+            if outline_attrs.segment_lines and isinstance(getattr(op, "curve", None), native.Line):
+                continue
             raise UnsupportedSweep("The outline requires per-operation tessellation")
         options["path"] = _outline(shape.path, native, line_attrs=outline_attrs)[0]
     if rotational:

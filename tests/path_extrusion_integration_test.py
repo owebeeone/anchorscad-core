@@ -229,3 +229,79 @@ def test_azimuth_uses_path_solver_and_extrapolation_keeps_legacy_position(monkey
     xy = outline.get_node("arc").position(1.25)
     expected = [xy[0], 0, xy[1]] if cls is ad.RotateExtrude else [*xy, 0]
     np.testing.assert_allclose(sweep.edge("arc", 1.25).A[:3, 3], expected, atol=1e-10)
+
+
+@pytest.mark.parametrize("twist,scale,slices,reverse", [
+    (.1, (1, 1), 1, False),
+    (-1, (1, 1), 16, True),
+    (0, (1.35, .65), 7, True),
+    (30, (1.35, .65), 4, False),
+])
+def test_transformed_wall_normals_honor_local_line_subdivisions(twist, scale, slices, reverse):
+    path = (ad.PathBuilder(reverse=reverse).move((-4, -2))
+            .line((4, -2), "front", metadata=ad.EMPTY_ATTRS.with_fn(4))
+            .line((4, 2), "right").line((-4, 2), "back").build())
+    shape = ad.LinearExtrude(path, h=7, path_fn=32, twist=twist, scale=scale,
+                             slices=slices, use_polyhedrons=True)
+    _, data = _mesh(shape)
+    # At the start of the sweep, d/dt follows X. The sweep derivative
+    # combines taper, clockwise twist and the full height of the extrusion.
+    base = data[np.isclose(data[:, 2], 0) & np.isclose(data[:, 1], -2)]
+    np.testing.assert_allclose(np.unique(base[:, 0]), [-4, -2, 0, 2, 4])
+    omega = np.radians(-twist)
+    for x in (-2, 0, 2):
+        y = -2
+        derivative = [(scale[0] - 1) * x - omega * y, (scale[1] - 1) * y + omega * x, 7]
+        normal = np.cross([1, 0, 0], derivative)
+        normal /= np.linalg.norm(normal)
+        assert any(np.allclose(n, normal, atol=1e-9, rtol=0) for n in _at(data, [x, y, 0]))
+
+
+@pytest.mark.parametrize("factory", [True, False])
+def test_uneven_layers_use_physical_height_for_twist_and_taper(factory):
+    class Uneven(Widening):
+        def samples(self, attrs, **options):
+            return (0., .17, .38, .72, 1.)
+
+    path = Uneven(7)
+    if factory:
+        params = {"path": path}
+        selector = {"r": .62}
+        height = 7 * .62
+        x = 3 + .62
+    else:
+        profile = (ad.PathBuilder().move((0, 0))
+                   .line((0, 1), "lower").line((0, 7), "upper").build())
+        params = {"path": path.layer(0)[1], "profile": profile}
+        selector = {"profile": ("upper", .33)}
+        height = 1 + 6 * .33
+        x = 3
+    shape = ad.LinearExtrude(**params, twist=30, scale=(1.35, .65), slices=4)
+    _mesh(shape)
+    frame = shape.edge("right", .3, **selector).A
+    fraction = height / 7
+    angle = np.radians(-30 * fraction)
+    c, s = np.cos(angle), np.sin(angle)
+    expected = [(1 + .35*fraction)*(c*x - s*.6), (1 - .35*fraction)*(s*x + c*.6), height]
+    np.testing.assert_allclose(frame[:3, 3], expected, atol=1e-9)
+    np.testing.assert_allclose(np.linalg.det(frame[:3, :3]), 1, atol=1e-9)
+
+
+@pytest.mark.parametrize("first_twist", [0, .1])
+def test_extruded_sequence_carries_frames_across_rotated_section(first_twist):
+    from anchorscad_models.basic.extruded_sequence import ExtrudedSequence, ExtrudedSequenceBuilder
+
+    circle = (ad.PathBuilder(reverse=True).move((8, 0))
+              .arc_centre_sweep((6, 0), 180, name=("arc", 0))
+              .arc_centre_sweep((6, 0), 180, name=("arc", 1)).build())
+    anchor = ad.PathAnchor.anchor(("arc", 0), azimuth=45, t_range=(.1, .9))
+    sequence = (ExtrudedSequenceBuilder(use_polyhedrons=True, fn=32, path_fn=12)
+                .linear(5, lex_twist=first_twist, lex_slices=3)
+                .rotate(3, 90, anchor=anchor, path_xform=ad.ROTZ_180)
+                .linear(8, anchor=anchor).build())
+    shape = ExtrudedSequence(circle, sequence)
+    rotated = shape.sequence[1].get_extrude_path(shape.path)
+    assert rotated.extents()[0, 0] == pytest.approx(3)
+    for i in range(3):
+        frame = shape.at(("item", i), "path_op", ex_end=True, linear_compat=True).A
+        assert np.linalg.det(frame[:3, :3]) == pytest.approx(1)
