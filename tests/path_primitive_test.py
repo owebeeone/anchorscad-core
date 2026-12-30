@@ -15,13 +15,10 @@ def primitives():
             .spline([(3, 2), (3, 3), (4, 3)], "cubic").build())
 
 
-@pytest.mark.parametrize("backend", ["installed", "bundled", "legacy"])
+@pytest.mark.parametrize("backend", ["installed", "legacy"])
 def test_curve_conventions(monkeypatch, backend):
     if backend == "legacy":
         monkeypatch.setattr(extrude, "_curves", None)
-    elif backend == "bundled":
-        curves = pytest.importorskip("pythonopenscad._path_import._curves")
-        monkeypatch.setattr(extrude, "_curves", curves)
     path = primitives()
     line, arc, quad, cubic = path.ops[1:]
     np.testing.assert_allclose(line.base_position(.5), [1, 0])
@@ -47,3 +44,9 @@ def test_nonplanar_spline_compatibility():
     np.testing.assert_allclose(spline.evaluate(.5), [1, .5, 1.5])
     np.testing.assert_allclose(spline.derivative(.5), [-2, 0, -4])
     np.testing.assert_allclose(spline.extents(), [[0, 0, 0], [2, .5, 4]])
+
+
+def test_public_curve_types():
+    native = pytest.importorskip("pythonopenscad.path")
+    kinds = (native.Line, native.EllipticalArc, native.QuadraticBezier, native.CubicBezier)
+    assert tuple(type(op.curve) for op in primitives().ops[1:]) == kinds

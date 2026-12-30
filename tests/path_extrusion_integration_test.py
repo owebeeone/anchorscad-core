@@ -144,7 +144,7 @@ def test_adapter_preserves_native_curve_geometry():
 
 @pytest.mark.parametrize("rotational", [False, True])
 def test_anchors_evaluate_the_shared_frames_between_rendered_layers(monkeypatch, rotational):
-    import pythonopenscad_path as native
+    from pythonopenscad import path as native
     from pythonopenscad import ExtrusionProfile
 
     calls = []
@@ -208,7 +208,7 @@ def test_anchors_evaluate_the_shared_frames_between_rendered_layers(monkeypatch,
 
 @pytest.mark.parametrize("cls", [ad.LinearExtrude, ad.RotateExtrude])
 def test_azimuth_uses_path_solver_and_extrapolation_keeps_legacy_position(monkeypatch, cls):
-    import pythonopenscad_path as native
+    from pythonopenscad import path as native
 
     outline = (ad.PathBuilder().move((5, 0))
                .arc_centre_sweep((3, 0), 90, name="arc")

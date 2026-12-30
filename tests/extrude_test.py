@@ -863,7 +863,7 @@ class ExtrudeTest(TestCase):
                           [0.,   0.]],))
 
     def testOffset(self):
-        import pythonopenscad_path as native
+        from pythonopenscad import path as native
         from anchorscad._path_extrusion import _outline
 
         sector = self.makePathWithCentreSweep(90)

@@ -172,7 +172,7 @@ def test_offset_erases_profile():
 
 
 def analytic_outline(path):
-    import pythonopenscad_path as native
+    from pythonopenscad import path as native
 
     return _outline(path, native)[0]
 

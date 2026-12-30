@@ -1,12 +1,12 @@
 """Translate AnchorSCAD paths and factories to the Python OpenSCAD sweep API."""
 
 from functools import lru_cache
-from importlib.util import find_spec
 from itertools import groupby
 import math
 
 import anchorscad_lib.linear as linear
 import numpy as np
+import pythonopenscad as posc
 
 
 class UnsupportedSweep(ValueError):
@@ -14,14 +14,10 @@ class UnsupportedSweep(ValueError):
 
 
 def _backend(model):
-    if not hasattr(model, "ExtrusionProfile") or find_spec("pythonopenscad._factory_extrude") is None:
-        return None
-    try:
-        import pythonopenscad_path as native
-        from pythonopenscad_lofter import loft_solid
-    except ImportError:
-        return None
-    return native if hasattr(native, "PathFactorySamplingContext") and callable(loft_solid) else None
+    native = getattr(model, "path", None)
+    if native is not None and hasattr(model, "ExtrusionProfile") and native.supports_extrusion():
+        return native
+    return None
 
 
 def _point(xy):
@@ -259,10 +255,7 @@ def path_extrusion(shape, renderer, *, rotational):
 
 
 def _anchor_api():
-    try:
-        import pythonopenscad_path as native
-    except ImportError:
-        return None
+    native = getattr(posc, "path", None)
     return native if hasattr(native, "SourceAddress") and hasattr(native, "Path") else None
 
 

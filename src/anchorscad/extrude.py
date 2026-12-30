@@ -121,18 +121,8 @@ def extentsof(p: np.ndarray) -> np.ndarray:
     return np.array((p.min(axis=0), p.max(axis=0)))
 
 
-# Use standalone Path for authoring and sweeps. Python OpenSCAD also
-# ships the same planar evaluators for import-only installations.
-try:
-    import pythonopenscad_path as _curves
-    if not hasattr(_curves, 'EllipticalArc'):
-        # Import-only versions predate the public curve API.
-        from pythonopenscad_path import _curves
-except ImportError:
-    try:
-        from pythonopenscad._path_import import _curves
-    except ImportError:
-        _curves = None  # Older releases without either set of evaluators.
+# Python OpenSCAD selects the curve implementation for both builders and sweeps.
+_curves = getattr(posc, "path", None)
 
 
 def _curve_site(trace):

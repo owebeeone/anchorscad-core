@@ -267,6 +267,10 @@ approximates a round bead using the local tube radius at each slice.
 
 ### Using the analytic extrusion backend
 
+Core imports curve, anchor and factory types exclusively through
+`pythonopenscad.path`. Python OpenSCAD selects the implementation and
+reports sweep support through `path.supports_extrusion()`.
+
 Factory and offset-profile meshes require Python OpenSCAD with analytic
 `path=` support, pythonopenscad-path with factory sampling, and
 pythonopenscad-lofter with `loft_solid`. The minimum Python OpenSCAD version
