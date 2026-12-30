@@ -280,9 +280,17 @@ python -m pip install -e ./pythonopenscad-path -e ./pythonopenscad-lofter -e ./p
 
 Python OpenSCAD builds these sweeps and compatible constant-section
 polyhedron sweeps. Existing AnchorSCAD builders and anchors keep their
-interfaces. The adapter translates lines, circular arcs, and quadratic and
-cubic Béziers. The Paths document still records the original operations,
-their call sites, and the graph locations where the outlines are used.
+interfaces. Drawing operations use Path's line, circular arc, quadratic
+and cubic Bézier evaluators for positions, directions and sampling. The
+extrusion adapter reuses those curves and forwards the original call sites
+when Path supports provenance. The Paths document still records the original
+operations, their call sites, and the graph locations where the outlines are used.
+
+Core retains construction constraints, per-operation sampling counts,
+open-curve extrema queries, and its endpoint conventions. For ordinary
+paths without standalone Path, Core can use Python OpenSCAD's bundled
+curve evaluators. Older installations and non-planar spline callers keep
+compatibility evaluation.
 
 Extrusion edge and azimuth anchors use analytic Path frames on supported
 outlines. A factory anchor evaluates its outline at the requested parameter,

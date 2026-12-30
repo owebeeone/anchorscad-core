@@ -28,19 +28,18 @@ def _point(xy):
     return complex(float(xy[0]), float(xy[1]))
 
 
-def _curve(op, native, builder):
-    start, end = _point(op.prev_op.lastPosition()), _point(op.lastPosition())
-    if isinstance(op, builder._LineTo):
-        return native.Line(start, end) if start != end else None
-    if isinstance(op, builder._ArcTo):
-        arc = op.arcto
-        return native.EllipticalArc(_point(arc.centre), complex(arc.radius), arc.radius * 1j,
-                                    arc.start_angle, arc.sweep_angle)
-    if isinstance(op, builder._QuadraticSplineTo):
-        return native.QuadraticBezier(start, *map(_point, op.points))
-    if isinstance(op, builder._SplineTo):
-        return native.CubicBezier(start, *map(_point, op.points))
-    raise UnsupportedSweep(f"Cannot translate {type(op).__name__} to an analytic path")
+def _curve(op, native):
+    """Reuse the primitive which supplied the builder's points and directions."""
+    curve = getattr(op, "curve", None)
+    if curve is None:
+        raise UnsupportedSweep(f"Cannot translate {type(op).__name__} to an analytic path")
+    if isinstance(curve, native.Line) and curve.start == curve.end:
+        return None
+    return curve
+
+
+def _source_site(curve):
+    return dict(provenance=curve.provenance) if hasattr(curve, "provenance") else {}
 
 
 def _segment_id(op, index):
@@ -53,16 +52,17 @@ def _line_segment(native, segment_id, curve, attrs):
     from .extrude import _line_segments
 
     if attrs is None or not attrs.segment_lines:
-        return native.SourceSegment.from_curve(segment_id, curve)
+        return native.SourceSegment.from_curve(segment_id, curve, **_source_site(curve))
     ends = curve.evaluate([0., 1.])
     ts = np.linspace(0., 1., _line_segments(*ends, attrs) + 1)
     points = curve.evaluate(ts)
-    spans = tuple(native.CurveSpan(native.Line(_point(a), _point(b)), (lo, hi))
+    spans = tuple(native.CurveSpan(native.Line(_point(a), _point(b), **_source_site(curve)),
+                                   (lo, hi), **_source_site(curve))
                   for a, b, lo, hi in zip(points, points[1:], ts, ts[1:]))
-    return native.SourceSegment(segment_id, spans)
+    return native.SourceSegment(segment_id, spans, **_source_site(curve))
 
 
-def _segments(path, native, builder, *, closed, line_attrs=None):
+def _segments(path, native, *, closed, line_attrs=None):
     contours = []
     names = {}
     operations = {}
@@ -71,7 +71,7 @@ def _segments(path, native, builder, *, closed, line_attrs=None):
             continue
         segments = []
         for index, op in enumerate(groups):
-            curve = _curve(op, native, builder)
+            curve = _curve(op, native)
             if curve is None:
                 if closed:
                     continue
@@ -85,7 +85,7 @@ def _segments(path, native, builder, *, closed, line_attrs=None):
                 line_options = line_attrs.merge(local)
                 segments.append(_line_segment(native, segment_id, curve, line_options))
             else:
-                segments.append(native.SourceSegment.from_curve(segment_id, curve))
+                segments.append(native.SourceSegment.from_curve(segment_id, curve, **_source_site(curve)))
         if not segments:
             continue
         if closed:
@@ -97,13 +97,13 @@ def _segments(path, native, builder, *, closed, line_attrs=None):
     return tuple(contours), names, operations
 
 
-def _outline(path, native, builder, *, profile=False, factory_fn=None, line_attrs=None):
+def _outline(path, native, *, profile=False, factory_fn=None, line_attrs=None):
     modifier = path.path_modifier
     if modifier and (modifier.trim_negx or (
             modifier.offset and not profile and modifier.join_type != modifier.OFFSET_ROUND)):
         raise UnsupportedSweep("The outline uses a legacy trim or non-round offset")
     try:
-        contours, names, operations = _segments(path, native, builder, closed=True, line_attrs=line_attrs)
+        contours, names, operations = _segments(path, native, closed=True, line_attrs=line_attrs)
         if not contours:
             raise UnsupportedSweep("The analytic sweep has no outline")
         tolerance = 1e-4
@@ -133,7 +133,7 @@ def _profile(shape, model, native, builder, attrs):
     from .extrude import _line_segments
 
     path = shape.profile
-    contours, _, operations = _segments(path, native, builder, closed=False)
+    contours, _, operations = _segments(path, native, closed=False)
     if len(contours) != 1:
         raise ValueError("Expected one finite open profile")
     path_modifier = shape.path.path_modifier
@@ -157,7 +157,7 @@ def _profile(shape, model, native, builder, attrs):
                                   miter_limit=path_modifier.mitre_limit if path_modifier else 2.)
 
 
-def _factory(shape, renderer, native, builder, schedule, path_fn):
+def _factory(shape, renderer, native, schedule, path_fn):
     from .extrude import _factory_layer
 
     recorder = renderer.path_recorder()
@@ -174,7 +174,7 @@ def _factory(shape, renderer, native, builder, schedule, path_fn):
         def _read(self, r):
             if r not in self.layers:
                 position, path = _factory_layer(shape.path, r)
-                outline, names, operations = _outline(path, native, builder, factory_fn=path_fn)
+                outline, names, operations = _outline(path, native, factory_fn=path_fn)
                 self.layers[r] = native.PathFactoryLayer(position, outline), path, names, operations
             return self.layers[r]
 
@@ -233,9 +233,9 @@ def path_extrusion(shape, renderer, *, rotational):
     }
     if isinstance(shape.path, PathFactory):
         schedule = _factory_samples(shape, attrs)
-        options["path"] = _factory(shape, renderer, native, PathBuilder, schedule, options["path_fn"])
+        options["path"] = _factory(shape, renderer, native, schedule, options["path_fn"])
     elif shape.profile is not None:
-        options["path"] = _outline(shape.path, native, PathBuilder, profile=True)[0]
+        options["path"] = _outline(shape.path, native, profile=True)[0]
         options["profile"] = _profile(shape, renderer.model, native, PathBuilder, attrs)
         options["profile_fn"] = shape.profile_fn if shape.profile_fn is not None else (shape.fn or attrs.fn or 10)
     else:
@@ -250,7 +250,7 @@ def path_extrusion(shape, renderer, *, rotational):
         if any(getattr(op, "meta_data", None) and op.meta_data.fn
                and op.meta_data.fn != options["path_fn"] for op in shape.path.ops):
             raise UnsupportedSweep("The outline requires per-operation tessellation")
-        options["path"] = _outline(shape.path, native, PathBuilder, line_attrs=outline_attrs)[0]
+        options["path"] = _outline(shape.path, native, line_attrs=outline_attrs)[0]
     if rotational:
         return renderer.model.Rotate_Extrude(angle=angle, convexity=shape.convexity,
                                              _fa=shape.fa or attrs.fa, _fs=shape.fs or attrs.fs, **options)
@@ -276,8 +276,8 @@ def _anchor_boundary(design, distance):
     return design.offset(distance)
 
 
-def _anchor_source(path, op, native, builder):
-    contours, names, operations = _segments(path, native, builder, closed=True)
+def _anchor_source(path, op, native):
+    contours, names, operations = _segments(path, native, closed=True)
     key = (names.get(op.name) if op.name is not None
            else next((key for key, source in operations.items() if source is op), None))
     if key is None:
@@ -308,7 +308,7 @@ def anchor_frame(path, op, t, *, distance=0., on_boundary=False, trim_line=False
     if on_boundary and modifier and (modifier.trim_negx or modifier.join_type != modifier.OFFSET_ROUND):
         return None
     try:
-        design, key = _anchor_source(path, op, native, PathBuilder)
+        design, key = _anchor_source(path, op, native)
     except ValueError:
         return None
     try:
@@ -386,7 +386,7 @@ def anchor_azimuth(path, name, angle, t_end, t_range):
         # tangent, and orders them by increasing source parameter.
         angles = radians, radians + math.pi
     try:
-        design, key = _anchor_source(path, op, native, PathBuilder)
+        design, key = _anchor_source(path, op, native)
     except ValueError:
         return None
     interval = t_range[::-1] if t_end else t_range
@@ -440,13 +440,13 @@ def _position_parameter(curve, position, lo, hi, a, b):
 
 def open_profile_at_position(shape, position):
     """Evaluate a unique section by height or angle on the exact open profile."""
-    from .extrude import EPSILON, PathBuilder
+    from .extrude import EPSILON
 
     native = _anchor_api()
     if native is None:
         return None
     try:
-        contours, _, _ = _segments(shape.profile, native, PathBuilder, closed=False)
+        contours, _, _ = _segments(shape.profile, native, closed=False)
     except ValueError:
         return None
     if len(contours) != 1:

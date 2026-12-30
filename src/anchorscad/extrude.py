@@ -6,6 +6,7 @@ Created on 7 Jan 2021
 
 from collections.abc import Iterable
 from copy import copy
+from functools import cached_property
 from abc import ABC, abstractmethod
 from types import FunctionType
 from typing import Any, Callable, Dict, List, Tuple, Union, overload
@@ -120,8 +121,85 @@ def extentsof(p: np.ndarray) -> np.ndarray:
     return np.array((p.min(axis=0), p.max(axis=0)))
 
 
+# Use standalone Path for authoring and sweeps. Python OpenSCAD also
+# ships the same planar evaluators for import-only installations.
+try:
+    import pythonopenscad_path as _curves
+    if not hasattr(_curves, 'EllipticalArc'):
+        # Import-only versions predate the public curve API.
+        from pythonopenscad_path import _curves
+except ImportError:
+    try:
+        from pythonopenscad._path_import import _curves
+    except ImportError:
+        _curves = None  # Older releases without either set of evaluators.
+
+
+def _curve_site(trace):
+    if hasattr(_curves, 'SourceLocation') and trace is not None:
+        return dict(provenance=_curves.SourceLocation.from_trace(trace))
+    return {}
+
+
+class _Bezier:
+    """Compatibility API for analytic Path curves and non-planar spline callers."""
+
+    def __post_init__(self):
+        object.__setattr__(self, 'coefs', np.matmul(self.COEFFICIENTS, self.p))
+        curve = None
+        if self.dimensions == 2 and _curves is not None:
+            kind = _curves.CubicBezier if len(self.p) == 4 else _curves.QuadraticBezier
+            curve = kind(*(complex(*xy) for xy in self.p), **_curve_site(self.trace))
+        object.__setattr__(self, 'curve', curve)
+
+    def evaluate(self, t):
+        if self.curve is not None:
+            return self.curve.evaluate(t)
+        return np.polynomial.polynomial.polyval(t, self.coefs[::-1]).T
+
+    def derivative(self, t):
+        # The public spline derivative historically points backwards.
+        # Path operations negate it to obtain the forward velocity.
+        if self.curve is not None:
+            return -self.curve.evaluate(t, direction='derivative')[1]
+        coefficients = np.polynomial.polynomial.polyder(self.coefs[::-1])
+        return -np.polynomial.polynomial.polyval(t, coefficients).T
+
+    def normal2d(self, t, dims=(0, 1)):
+        if self.curve is not None and tuple(dims) == (0, 1):
+            return self.curve.evaluate(t, direction='normal')[1]
+        d = self.derivative(t)
+        return _normalize(np.array([d[dims[1]], -d[dims[0]]]))
+
+    def curve_maxima_minima_t(self, t_range=(0., 1.)):
+        # Open paths also need extrema before a filled Path can be built.
+        derivative = np.polynomial.polynomial.polyder(self.coefs[::-1])[::-1]
+        return {i: self.find_roots(*coefficients, t_range=t_range)
+                for i, coefficients in enumerate(derivative.T)}
+
+    def extremes(self):
+        parameters = [0., 1.]
+        for roots in self.curve_maxima_minima_t().values():
+            parameters.extend(roots)
+        return self.evaluate(np.sort(parameters))
+
+    def extents(self):
+        return extentsof(self.extremes())
+
+    def transform(self, m):
+        points = [(m * to_gvector(p)).A[:self.dimensions] for p in self.p]
+        return type(self)(np.array(points), self.dimensions, trace=self.trace)
+
+    def azimuth_t(self, angle=0, t_end=False, t_range=(0., 1.)):
+        # Either tangent orientation is accepted by the legacy axis query.
+        normal = self.normal2d(t_range[1 if t_end else 0])
+        rotation = l.rotZ(sinr_cosr=(normal[1], -normal[0]))
+        aligned = self.transform(l.rotZ(l.angle(angle).inv()) * rotation)
+        return sorted(aligned.curve_maxima_minima_t(t_range)[0])
+
+
 @datatree(frozen=True)
-class CubicSpline():
+class CubicSpline(_Bezier):
     '''Cubic spline evaluator, extents and inflection point finder.'''
     p: object=dtfield(doc='The control points for the spline.')
     dimensions: int=dtfield(
@@ -129,45 +207,14 @@ class CubicSpline():
         init=True, 
         doc='The number of dimensions in the spline.')
     coefs: np.ndarray=dtfield(init=False)
+    trace: tb.FrameSummary=dtfield(default=None, repr=False, compare=False)
     
     COEFFICIENTS=np.array([
         [-1.,  3, -3,  1 ],
         [  3, -6,  3,  0 ],
         [ -3,  3,  0,  0 ],
         [  1,  0,  0,  0 ]])
-    
-    #@staticmethod # For some reason this breaks on Raspberry Pi OS.
-    def _dcoeffs_builder(dims):
-        zero_order_derivative_coeffs=np.array([[1.] * dims, [1] * dims, [1] * dims, [1] * dims])
-        derivative_coeffs=np.array([[3.] * dims, [2] * dims, [1] * dims, [0] * dims])
-        second_derivative=np.array([[6] * dims, [2] * dims, [0] * dims, [0] * dims])
-        return (zero_order_derivative_coeffs, derivative_coeffs, second_derivative)
-    
-    DERIVATIVE_COEFFS = tuple((
-        _dcoeffs_builder(1), 
-        _dcoeffs_builder(2), 
-        _dcoeffs_builder(3), ))
-    
-    def _dcoeffs(self, deivative_order):
-        return self.DERIVATIVE_COEFFS[self.dimensions - 1][deivative_order]
-        
-    def __post_init__(self):
-        object.__setattr__(self, 'coefs', np.matmul(self.COEFFICIENTS, self.p))
-    
-    def _make_ta3(self, t):
-        t2 = t * t
-        t3 = t2 * t
-        ta = np.tile([t3, t2, t, 1], (self.dimensions, 1)).T
-        return ta
-        
-    def _make_ta2(self, t):
-        t2 = t * t
-        ta = np.tile([t2, t, 1, 0], (self.dimensions, 1)).T
-        return ta
-    
-    def evaluate(self, t):
-        return np.sum(np.multiply(self.coefs, self._make_ta3(t)), axis=0)
-  
+
     @classmethod
     def find_roots(cls, a, b, c, *, t_range: Tuple[float, float]=(0.0, 1.0)):
         '''Find roots of quadratic polynomial that are between t_range.'''
@@ -194,77 +241,19 @@ class CubicSpline():
     
         values = ((-b + sqrt_b2_4ac) / two_a, (-b - sqrt_b2_4ac) / two_a)
         return tuple(t for t in values if t >= t_range[0] and t <= t_range[1])
-    
-    # Solve for minima and maxima over t. There are two possible locations 
-    # for each axis. The results for t outside of the bounds 0-1 are ignored
-    # since the cubic spline is only interpolated in those bounds.
-    def curve_maxima_minima_t(self, t_range: Tuple[float, float]=(0.0, 1.0)):
-        '''Returns a dict with an entry for each dimension containing a list of
-        t for each minima or maxima found.'''
-        # Splines are defined only for t in the range [0..1] however the curve may
-        # go beyond those points. Each axis has a potential of two roots.
-        d_coefs = self.coefs * self._dcoeffs(1)
-        return dict((i, self.find_roots(*(d_coefs[0:3, i]), t_range=t_range)) 
-                    for i in range(self.dimensions))
 
     def curve_inflexion_t(self, t_range: Tuple[float, float]=(0.0, 1.0)):
         '''Returns a dict with an entry for each dimension containing a list of
         t for each inflection point found.'''
         # Splines are defined only for t in the range [0..1] however the curve may
         # go beyond those points. Each axis has a potential of two roots.
-        d_coefs = self.coefs * self._dcoeffs(2)
+        d_coefs = np.polynomial.polynomial.polyder(self.coefs[::-1], 2)[::-1]
         return dict((i, self.find_roots(0., *(d_coefs[0:2, i]), t_range=t_range))
                     for i in range(self.dimensions))
-    
-    def derivative(self, t):
-        return -np.sum(
-            np.multiply(
-                np.multiply(self.coefs, self._dcoeffs(1)), self._make_ta2(t)), axis=0)
-    
-    def normal2d(self, t, dims=[0, 1]):
-        '''Returns the normal to the curve at t for the 2 given dimensions.'''
-        d = self.derivative(t)
-        vr = np.array([d[dims[1]], -d[dims[0]]])
-        d = np.sqrt(np.sum(vr**2))
-        return vr / d
-    
-    def extremes(self):
-        roots = self.curve_maxima_minima_t()
-        t_values = [0.0, 1.0]
-        for v in roots.values():
-            t_values.extend(v)
-        t_values.sort()
-        return np.array(tuple(self.evaluate(t) for t in t_values if t >= 0 and t <= 1))
-    
-    def extents(self):
-        extr = self.extremes()
-        return extentsof(extr)
-    
-    def transform(self, m: l.GMatrix) -> 'CubicSpline':
-        '''Returns a new spline transformed by the matrix m.'''
-        new_p = list((m * to_gvector(p)).A[0:self.dimensions] for p in self.p)
-        return CubicSpline(np.array(new_p), self.dimensions)
-    
-    
-    def azimuth_t(self, angle: Union[float, l.Angle]=0, t_end: bool=False, 
-                t_range: Tuple[float, float]=(0.0, 1.0)) -> Tuple[float, ...]:
-        '''Returns the list of t where the tangent is at the given angle from the beginning of the
-        given t_range. The angle is in degrees or Angle.'''
-        
-        angle = l.angle(angle)
-        
-        start_slope = self.normal2d(t_range[1 if t_end else 0])
-        start_rot: l.GMatrix = l.rotZ(sinr_cosr=(start_slope[1], -start_slope[0]))
-        
-        qs: CubicSpline = self.transform(l.rotZ(angle.inv()) * start_rot)
-        
-        roots = qs.curve_maxima_minima_t(t_range)
-
-        return sorted(roots[0])
 
 
 @datatree(frozen=True)
-class QuadraticSpline():
+class QuadraticSpline(_Bezier):
     '''Quadratic spline evaluator, extents and inflection point finder.'''
     p: object=dtfield(doc='The control points for the spline.')
     dimensions: int=dtfield(
@@ -272,41 +261,13 @@ class QuadraticSpline():
         init=True, 
         doc='The number of dimensions in the spline.')
     coefs: np.ndarray=dtfield(init=False)
+    trace: tb.FrameSummary=dtfield(default=None, repr=False, compare=False)
     
     COEFFICIENTS=np.array([
         [  1., -2,  1 ],
         [ -2.,  2,  0 ],
         [  1.,  0,  0 ]])
-    
-    #@staticmethod # For some reason this breaks on Raspberry Pi OS.
-    def _dcoeffs_builder(dims):
-        zero_order_derivative_coeffs=np.array([[1.] * dims, [1] * dims, [1] * dims])
-        derivative_coeffs=np.array([[2] * dims, [1] * dims, [0] * dims])
-        second_derivative=np.array([[2] * dims, [0] * dims, [0] * dims])
-        return (zero_order_derivative_coeffs, derivative_coeffs, second_derivative)
-    
-    DERIVATIVE_COEFFS = tuple((
-        _dcoeffs_builder(1), 
-        _dcoeffs_builder(2), 
-        _dcoeffs_builder(3), ))
-    
-    def _dcoeffs(self, deivative_order):
-        return self.DERIVATIVE_COEFFS[self.dimensions - 1][deivative_order]
-        
-    def __post_init__(self):
-        object.__setattr__(self, 'coefs', np.matmul(self.COEFFICIENTS, self.p))
-    
-    def _qmake_ta2(self, t):
-        ta = np.tile([t**2, t, 1], (self.dimensions, 1)).T
-        return ta
-        
-    def _qmake_ta1(self, t):
-        ta = np.tile([t, 1, 0], (self.dimensions, 1)).T
-        return ta
-    
-    def evaluate(self, t):
-        return np.sum(np.multiply(self.coefs, self._qmake_ta2(t)), axis=0)
-    
+
     @classmethod
     def find_roots(cls, a, b, *, t_range: Tuple[float, float]=(0.0, 1.0)):
         '''Find roots of linear equation that are between t_range.'''
@@ -319,18 +280,6 @@ class QuadraticSpline():
         t = -b / a
         return (t,) if  t >= t_range[0] and t <= t_range[1] else ()
 
-    # Solve for minima and maxima over t. There are two possible locations 
-    # for each axis. The results for t outside of the bounds 0-1 are ignored
-    # since the cubic spline is only interpolated in those bounds.
-    def curve_maxima_minima_t(self, t_range: Tuple[float, float]=(0.0, 1.0)):
-        '''Returns a dict with an entry for each dimension containing a list of
-        t for each minima or maxima found.'''
-        # Splines are defined only for t in the range [0..1] however the curve may
-        # go beyond those points. Each axis has a potential of two roots.
-        d_coefs = self.coefs * self._dcoeffs(1)
-        return dict((i, self.find_roots(*(d_coefs[0:2, i]), t_range=t_range)) 
-                    for i in range(self.dimensions))
-
     def curve_inflexion_t(self, t_range: Tuple[float, float]=(0.0, 1.0)):
         '''Returns a dict with an entry for each dimension containing a list of
         t for each inflection point found.'''
@@ -338,51 +287,6 @@ class QuadraticSpline():
         # Quadradic splines have no inflection points since their second order
         # derivative is constant.
         return dict((i, ()) for i in range(self.dimensions))
-    
-    def derivative(self, t):
-        return -np.sum(
-            np.multiply(
-                np.multiply(self.coefs, self._dcoeffs(1)), self._qmake_ta1(t)), axis=0)
-    
-    def normal2d(self, t, dims=[0, 1]):
-        '''Returns the normal to the curve at t for the 2 given dimensions.'''
-        d = self.derivative(t)
-        vr = np.array([d[dims[1]], -d[dims[0]]])
-        d = np.sqrt(np.sum(vr**2))
-        return vr / d
-    
-    def extremes(self):
-        roots = self.curve_maxima_minima_t()
-        t_values = [0.0, 1.0]
-        for v in roots.values():
-            t_values.extend(v)
-        t_values.sort()
-        return np.array(tuple(self.evaluate(t) for t in t_values if t >= 0 and t <= 1))
-    
-    def extents(self):
-        extr = self.extremes()
-        return extentsof(extr)
-    
-    def transform(self, m: l.GMatrix) -> 'QuadraticSpline':
-        '''Returns a new spline transformed by the matrix m.'''
-        new_p = list((m * to_gvector(p)).A[0:self.dimensions] for p in self.p)
-        return QuadraticSpline(np.array(new_p), self.dimensions)
-    
-    def azimuth_t(self, angle: float | l.Angle=0, t_end: bool=False, 
-                t_range: Tuple[float, float]=(0.0, 1.0)) -> Tuple[float, ...]:
-        '''Returns the list of t where the tangent is at the given angle from the beginning of the
-        given t_range. The angle is in degrees or Angle.'''
-        
-        angle = l.angle(angle)
-        
-        start_slope = self.normal2d(t_range[1 if t_end else 0])
-        start_rot: l.GMatrix = l.rotZ(sinr_cosr=(-start_slope[1], start_slope[0]))
-        
-        qs: QuadraticSpline = self.transform(angle.inv().rotZ * start_rot)
-        
-        roots = qs.curve_maxima_minima_t(t_range)
-
-        return sorted(roots[0])
 
 
 def _normal_of_2d(v1, v2, dims=[0, 1]):
@@ -421,6 +325,17 @@ class OpBase(ABC):
                     for k in core.annotation_keys(self) 
                         if getattr(self, k) is not None and k != 'prev_op')
         
+    def _populate_samples(self, count, path_builder, map_builder):
+        """Sample the same curve used for anchors, retaining operation provenance."""
+        parameters = np.arange(1, count + 1) / count
+        if self.curve is None:
+            points = (self.base_position(t) for t in parameters)
+        else:
+            points = self.curve.evaluate(parameters)
+        for t, point in zip(parameters, points):
+            path_builder.append(point)
+            map_builder.append(self, point, count, float(t))
+
     def is_move(self):
         return False
     
@@ -442,7 +357,7 @@ class OpBase(ABC):
         if apply_offset:
             offset: float = self.get_offset()
             if not offset:
-                return self.base_position(t)
+                return base_pos
             d = self.direction_normalized(t)
             n = np.array([d[1], -d[0]])
             return base_pos + n * offset
@@ -1294,8 +1209,19 @@ class CircularArc:
     radius: float
     centre: np.array
     
+    trace: tb.FrameSummary=dtfield(default=None, repr=False, compare=False)
+
+    @cached_property
+    def curve(self):
+        if _curves is not None:
+            return _curves.EllipticalArc(complex(*self.centre), complex(self.radius),
+                                         self.radius * 1j, self.start_angle, self.sweep_angle,
+                                         **_curve_site(self.trace))
+
     def derivative(self, t):
-        '''Returns the derivative (direction of the curve at t).'''
+        # Arc extrapolation uses unit distance, independent of radius and sweep.
+        if self.curve is not None and self.sweep_angle and self.radius:
+            return self.curve.evaluate(t, direction='tangent')[1]
         angle = t * self.sweep_angle + self.start_angle
         # Derivative direction depends on sense of angle.
         d = 1 if self.sweep_angle < 0 else -1
@@ -1303,6 +1229,8 @@ class CircularArc:
     
     def normal2d(self, t):
         '''Returns the normal to the curve at t.'''
+        if self.curve is not None and self.sweep_angle and self.radius:
+            return self.curve.evaluate(t, direction='normal')[1]
         ddt = self.derivative(t)
         return np.array([-ddt[1], ddt[0]])
     
@@ -1320,19 +1248,17 @@ class CircularArc:
         ai = np.ceil(sai) if angle_dir > 0 else np.floor(sai)
         if np.abs(ai - sai) < EPSILON:
             ai += angle_dir
-        r = self.radius
         count = 0
-        while end_test(ai, eai) and count < 4:
+        while swa and end_test(ai, eai) and count < 4:
             angle = ai * (np.pi / 2)
-            result.append(
-                r * np.array([np.cos(angle), np.sin(angle) ]) + self.centre)
+            result.append(self.evaluate((angle - sa) / swa))
             count += 1
             ai += angle_dir
 
         return result
     
     def extents(self) -> np.array:
-        return extentsof(self.extremes())
+        return extentsof(np.asarray(self.extremes()))
 
     def evaluate(self, t: float, offset: float=0.0) -> np.array:
         radius = self.radius + offset
@@ -1341,8 +1267,12 @@ class CircularArc:
             # a point in the path.
             raise OffsetOutOfRange(
                 f'Arc radius={self.radius} offset={offset} new radius={radius} is negative.')
+        if self.curve is not None:
+            if not offset:
+                return self.curve.evaluate(t)
+            return replace(self.curve, x_axis=complex(radius), y_axis=radius * 1j).evaluate(t)
         angle = t * self.sweep_angle + self.start_angle
-        return np.array([np.cos(angle), np.sin(angle)]) * radius + self.centre
+        return np.stack((np.cos(angle), np.sin(angle)), axis=-1) * radius + self.centre
     
     def azimuth_t(self, angle: Union[float, l.Angle]=0, t_end: bool=False, 
                   t_range: Tuple[float, float]=(0.0, 1.0)) -> Tuple[float, ...]:
@@ -1424,14 +1354,20 @@ class PathBuilderPrimitives(ABC):
             if self.prev_op is None:
                 assert self.prev_op is not None, 'prev_op must be set.'
             if self.direction_override is None:
-                d = self.point - self.prev_op.lastPosition()
+                d = (self.curve.evaluate(0., direction='derivative')[1] if self.curve is not None
+                     else self.point - self.prev_op.lastPosition())
                 if _vlen2(d) > EPSILON:
-                    object.__setattr__(
-                        self, 'direction_override', self.point - self.prev_op.lastPosition())
+                    object.__setattr__(self, 'direction_override', d)
             if self.direction_override is not None and self.direction_norm is None:
                 object.__setattr__(
                     self, 'direction_norm', _normalize(self.direction_override))
             
+        @cached_property
+        def curve(self):
+            if _curves is not None and len(self.point) == 2:
+                return _curves.Line(complex(*self.prev_op.lastPosition()), complex(*self.point),
+                                    **_curve_site(self.trace))
+
         def lastPosition(self):
             return self.point
         
@@ -1447,12 +1383,8 @@ class PathBuilderPrimitives(ABC):
             meta_data = self.meta_data if self.meta_data else meta_data
             
             n = _line_segments(self.prev_op.lastPosition(), self.point, meta_data)
-            for i in range(1, n + 1):
-                t = i / n
-                point = self.base_position(t)
-                path_builder.append(point)
-                map_builder.append(self, point, n, t)
-            
+            self._populate_samples(n, path_builder, map_builder)
+
         def direction(self, t):
             return self.direction_override
         
@@ -1461,6 +1393,9 @@ class PathBuilderPrimitives(ABC):
         
         def normal2d(self, t, dims=[0, 1]):
             last_point = self.prev_op.lastPosition()
+            if (self.curve is not None and tuple(dims) == (0, 1)
+                    and np.array_equal(self.direction_override, self.point - last_point)):
+                return self.curve.evaluate(t, direction='normal')[1]
             return _normal_of_2d(last_point, self.direction(1) + last_point, dims)
         
         def extremes(self) -> np.array:
@@ -1473,6 +1408,8 @@ class PathBuilderPrimitives(ABC):
             
         def base_position(self, t):
             # An override defines the reported tangent, not the segment endpoints.
+            if self.curve is not None:
+                return self.curve.evaluate(t)
             return self.prev_op.lastPosition() * (1 - t) + self.point * t
         
         def transform(self, m):
@@ -1601,7 +1538,7 @@ class PathBuilderPrimitives(ABC):
             self.points.setflags(write=False)
             to_cat = [[self.prev_op.lastPosition()],  self.points]
             spline_points = np.concatenate(to_cat)
-            object.__setattr__(self, 'spline', self.SPLINE_CLASS(spline_points))
+            object.__setattr__(self, 'spline', self.SPLINE_CLASS(spline_points, trace=self.trace))
             
         def __eq__(self, other):
             if self.__class__ != other.__class__:
@@ -1613,19 +1550,13 @@ class PathBuilderPrimitives(ABC):
                 and self.path_modifier == other.path_modifier)
             
         def populate(self, path_builder, start_indexes, map_builder, meta_data):
-            if self.meta_data and self.meta_data.fn:
-                meta_data = self.meta_data
-    
-            count = meta_data.fn
-            if not count:
-                count = 10
-    
-            for i in range(1, count + 1):
-                t = float(i) / float(count)
-                point = self.spline.evaluate(t)
-                path_builder.append(point)
-                map_builder.append(self, point, count, t)
-    
+            count = (self.meta_data and self.meta_data.fn) or meta_data.fn or 10
+            self._populate_samples(count, path_builder, map_builder)
+
+        @property
+        def curve(self):
+            return self.spline.curve
+
         def direction(self, t):
             return -self.spline.derivative(t)
         
@@ -1696,22 +1627,6 @@ class PathBuilderPrimitives(ABC):
 
         def render_as_svg(self, svg_model):
             svg_model.qsplineto(self.points, self.name, self.trace)
-            
-                    
-        def populate(self, path_builder, start_indexes, map_builder, meta_data):
-            if self.meta_data and self.meta_data.fn:
-                meta_data = self.meta_data
-    
-            count = meta_data.fn
-            if not count:
-                count = 10
-    
-            for i in range(1, count + 1):
-                t = float(i) / float(count)
-                point = self.spline.evaluate(t)
-                path_builder.append(point)
-                map_builder.append(self, point, count, t)
-
 
     @datatree(frozen=True)
     class _ArcTo(OpBase):
@@ -1764,7 +1679,7 @@ class PathBuilderPrimitives(ABC):
                     end_delta = -2 * np.pi + end_delta
                     
             object.__setattr__(self, 'arcto', CircularArc(
-                start_angle, end_delta, radius_start, self.centre))
+                start_angle, end_delta, radius_start, self.centre, trace=self.trace))
             
         def get_centre(self) -> np.array:
             return self.centre
@@ -1785,21 +1700,13 @@ class PathBuilderPrimitives(ABC):
             return cross > 0
             
         def populate(self, path_builder, start_indexes, map_builder, meta_data):
-            if self.meta_data and self.meta_data.fn:
-                meta_data = self.meta_data
-    
-            count = meta_data.fn
-            if not count:
-                count = 10
-                
-            for i in range(1, count + 1):
-                t = float(i) / float(count)
-                # The offset is only applied to anchors. Offset to the path
-                # is applied by against the polygon.
-                point = self.arcto.evaluate(t, offset=0)
-                path_builder.append(point)
-                map_builder.append(self, point, count, t)
-    
+            count = (self.meta_data and self.meta_data.fn) or meta_data.fn or 10
+            self._populate_samples(count, path_builder, map_builder)
+
+        @property
+        def curve(self):
+            return self.arcto.curve
+
         def direction(self, t):
             return self.arcto.derivative(t)
         

@@ -867,7 +867,7 @@ class ExtrudeTest(TestCase):
         from anchorscad._path_extrusion import _outline
 
         sector = self.makePathWithCentreSweep(90)
-        path, names, _ = _outline(sector, native, extrude.PathBuilder)
+        path, names, _ = _outline(sector, native)
         boundary = path.offset(1)
         # The circular edge remains a single exact arc after expansion.
         arc = native.SourceAddress(names['arc'], .5)

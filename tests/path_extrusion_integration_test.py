@@ -10,7 +10,7 @@ import anchorscad as ad
 import pythonopenscad as posc
 from anchorscad._path_extrusion import _backend, _outline
 from anchorscad.renderer import render
-from anchorscad.svg_renderer import HtmlRenderer
+from anchorscad.svg_renderer import HtmlRenderer, Segment
 
 
 pytestmark = pytest.mark.skipif(_backend(posc) is None, reason="Requires the local analytic sweep backend")
@@ -54,7 +54,9 @@ def _at(data, point):
     return data[hit, 3:6]
 
 
-def test_factory_uses_supplied_corner_normals_and_original_svg_paths(tmp_path):
+def test_factory_uses_supplied_corner_normals_and_original_svg_paths(tmp_path, monkeypatch):
+    # Leave the global SVG sequence intact for subsequent snapshot tests.
+    monkeypatch.setattr(Segment, "curr_idx", 0)
     factory = Widening()
     result, data = _mesh(ad.LinearExtrude(factory))
     point = [3.5, 0., 2.5]
@@ -124,8 +126,16 @@ def test_adapter_preserves_native_curve_geometry():
             .qspline([(5, 3), (3, 3)], "quad")
             .spline([(2, 4), (1, 4), (0, 2)], "cubic").build())
     native = _backend(posc)
-    translated, names, _ = _outline(path, native, ad.PathBuilder)
+    translated, names, _ = _outline(path, native)
+    segments = {seg.id: seg for seg in translated.contours[0].segments}
     for name in ("line", "arc", "quad", "cubic"):
+        op = path.get_node(name)
+        segment = segments[names[name]]
+        assert segment.spans[0].curve is op.curve
+        if hasattr(native, "SourceLocation"):
+            site = native.SourceLocation.from_trace(op.trace)
+            assert site == op.curve.provenance == segment.provenance == segment.spans[0].provenance
+            assert site.filename == __file__
         for t in (.17, .53, .91):
             source = translated.frame(native.SourceAddress(names[name], t))
             expected = path.get_node(name).base_position(t)
