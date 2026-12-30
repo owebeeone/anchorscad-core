@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "anchorscad-core"
-version = "1.0.1"
+version = "1.0.2"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
 ]
@@ -24,7 +24,7 @@ dependencies = [
     "anchorscad-linear>=0.2.0",
     "datatrees>=0.3.1",
     "xdatatrees>=0.1.0",
-    "pythonopenscad>=3.0.2",
+    "pythonopenscad>=3.0.4",
     "frozendict",
     "dataclasses_json",
     "debugpy",

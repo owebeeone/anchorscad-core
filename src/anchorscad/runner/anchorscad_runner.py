@@ -277,7 +277,7 @@ class ExampleRunner:
             width, height = map(int, self.argp.imgsize.split(',')) if png else (800, 600)
             written = self.get_session(clz).generate_resources(
                 obj, scad=scad_full_path, stl=stl, three_mf=three_mf, glb=glb, png=png,
-                width=width, height=height)
+                width=width, height=height, stl_references=() if part_name else ("anchor",))
             runner_example.stl_file = stl_rel_filename if 'stl' in written else None
             runner_example.f3mf_file = f3mf_rel_filename if 'three_mf' in written else None
             runner_example.glb_file = glb_rel_filename if 'glb' in written else None

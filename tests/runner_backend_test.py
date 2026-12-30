@@ -177,3 +177,19 @@ def test_point_contact_rotation_examples(name):
     result = render(ad.RotateExtrude(*args, **kwargs).solid(name).at())
     result.build_mesh()
     assert result.rendered_shape_mesh.get_solid_manifold().volume() > 0
+
+
+def test_main_stl_includes_only_anchor_references(tmp_path, monkeypatch):
+    monkeypatch.setattr(ar.ExampleRunner, 'set_source_repo', lambda *_: None)
+    args = ar.AnchorScadRunner(['--no-gen-png', '--no-gen-3mf', 'models']).argp
+    runner = ar.ExampleRunner(str(tmp_path), 'models', args.out_file_format, args)
+    obj = p.LazyUnion()(
+        p.Cube(1).setDescriptor(Material('Body')),
+        p.Cube(1).translate([2, 0, 0]).setDescriptor(Material('anchor', False)),
+        p.Cube(1).translate([4, 0, 0]).setDescriptor(Material('Guide', False)))
+    runner.file_writer(obj, Fixture, 'test', 'test')
+    runner.file_writer(obj, Fixture, 'test', 'test', part_name='physical')
+    entry, _ = runner.get_example_record(Fixture, 'test')
+    part, = entry.parts_model_files.values()
+    assert mesh.Mesh.from_file(str(tmp_path / entry.stl_file)).x.max() == 3
+    assert mesh.Mesh.from_file(str(tmp_path / part.stl_file)).x.max() == 1

@@ -14,4 +14,4 @@ checks = [
   ["uv", "build", "--out-dir", "dist"],
   ["uv", "run", "--no-project", "--python", "3.12", "python", "tools/check_release.py", "3.10", "3.12", "3.15"],
 ]
-github_notes = "AnchorSCAD Core {tag} adds the four-layer WYRED ESP32-S31 board example with component metadata, pin connections and an ontology for inspecting exported models. Requires Python OpenSCAD 3.0.2 or later for faster mesh cache comparisons."
+github_notes = "AnchorSCAD Core {tag} restores anchors in the main Manifold STL preview. Use the physical part STL for printing. Requires Python OpenSCAD 3.0.4 or later for mixed 3MF colours and correct GLB opacity."

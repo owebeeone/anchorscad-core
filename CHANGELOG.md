@@ -1,5 +1,12 @@
 # Release notes
 
+## 1.0.2
+
+- Restore anchors in Runner’s main Manifold STL preview. Physical part STLs
+  still exclude references and remain suitable for printing.
+- Require Python OpenSCAD 3.0.4 or later to preserve mixed colours in 3MF
+  and correct opaque GLB rendering.
+
 ## 1.0.1
 
 - The WYRED ESP32-S31 example groups components by type and electrical net and exposes the four copper layers separately.

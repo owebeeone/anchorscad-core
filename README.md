@@ -299,7 +299,7 @@ Core imports curve, anchor and factory types exclusively through
 `pythonopenscad.path`. Python OpenSCAD selects the implementation and
 reports sweep support through `path.supports_extrusion()`.
 
-Core requires Python OpenSCAD 3.0.2 or later for faster mesh comparisons and reliable preview buffer cleanup.
+Core requires Python OpenSCAD 3.0.4 or later for mixed 3MF colours and STL preview anchors.
 Python OpenSCAD bundles compatible versions of Path and Lofter. Installing
 Core brings in both through Python OpenSCAD, including support for factories
 and offset profiles.
@@ -574,8 +574,10 @@ python -m anchorscad.runner.anchorscad_runner src/anchorscad_models/tutorial
 ```
 
 For each example or part, `generate_resources` reuses the same rendered regions
-for all requested outputs. STL merges printable solids. 3MF preserves materials
-and reference geometry. Add `--gen-glb` for GLB files, which 3D viewers can open.
+for all requested outputs. The main Manifold STL preview includes anchor
+arrows and labels as ordinary mesh geometry. **Use the physical part STL
+for printing** to exclude those references. 3MF preserves materials, mixed
+colours and reference geometry. Add `--gen-glb` for GLB files, which 3D viewers can open.
 
 - **Windows** generates coloured PNGs in memory without opening a window.
 - **Linux and macOS** use a hidden OpenGL window for PNGs. On a machine without
