@@ -282,78 +282,23 @@ class CoreTest(unittest.TestCase):
         lazy_named_shape = lazy_shape(Cone, 'h', other_args=args(r_base=5)).solid('in_between').colour([1, 0, 0])
         shape_from = at_spec('top')
         shape_to = at_spec('base')
-        shape_add_at = None
-        align_axis = l.X_AXIS
-        align_plane = l.X_AXIS
-        target_maker = None
-        
-            
-        # Get start and end points.
         from_frame = target_from.apply(source_maker)
-        from_vec = from_frame.get_translation()
-        to_vec = target_to.apply(source_maker).get_translation()
-        
-        # Need the diff vector to align to.
-        diff_vector = from_vec - to_vec
+        span = target_to.apply(source_maker).get_translation() - from_frame.get_translation()
+        shape_obj = lazy_named_shape.shape.build(span.length())
+        source_maker.add(shape_obj.solid('original').colour([0, 1, 1]).at())
+        target_maker = source_maker.add_between(
+            target_from, target_to, lazy_named_shape, shape_from, shape_to,
+            align_axis=l.X_AXIS, align_plane=l.X_AXIS)
+        for name, target in (('top', target_from), ('base', target_to)):
+            endpoint = target_maker.at('in_between', name).get_translation()
+            self.assertTrue(endpoint.is_approx_equal(target.apply(source_maker).get_translation()))
 
-        
-        # The length allows us to build the shape now.
-        length = diff_vector.length()
-        shape_obj = lazy_named_shape.shape.build(length)
-        
-        #### remove from here
-        source_maker.add(
-            shape_obj.solid('original').colour([0, 1, 1]).at())
-        #### remove to here
-        
-        # Get the new shape's alignment vector.
-        shape_from_frame = shape_from.apply(shape_obj)
-        shape_to_frame = shape_to.apply(shape_obj)
-        
-        # Get the frame of reference of the target point.
-        shape_add_at_frame = shape_add_at.apply(shape_obj) if shape_add_at else shape_from_frame
-        shape_add_at_frame_inv = shape_add_at_frame.I  ##???
-        
-        world_shape_to =  (shape_to_frame * shape_add_at_frame_inv)
-        world_shape_from = (shape_from_frame * shape_add_at_frame_inv)
+        self.plot_point(span.N, 'wdiff')
+        self.plot_point([0, 0, 0], '000')
+        self.plot_point(target_maker.at('in_between', 'top').get_rotation() * l.X_AXIS,
+                        'align_axis_vec')
+        self.plot_point(from_frame.get_rotation() * l.X_AXIS, 'align_plane_vec')
 
-        
-        align_vec = world_shape_from.get_translation() - world_shape_to.get_translation()
-        align_frame = l.rot_to_V(align_vec, diff_vector)
-         
-        if align_axis and align_plane:
-
-            wdiff = diff_vector
-            align_axis_vec = align_frame * align_axis
-            
-
-            #align_axis_vec = align_frame * align_axis
-            
-            
-            align_plane_vec = from_frame.get_rotation() * align_plane
-            
-            axis_alignment = l.rotAlign(wdiff, align_axis_vec, align_plane_vec)
-            
-            self.plot_point(wdiff.N, 'wdiff')
-            self.plot_point([0, 0, 0], '000')
-            self.plot_point(align_axis_vec, 'align_axis_vec')
-            self.plot_point(align_plane_vec, 'align_plane_vec')
-            
-            align_frame = axis_alignment * align_frame
-            #align_frame = align_frame.I * axis_alignment * align_frame
-        
-        add_at_frame = l.translate(to_vec) * align_frame
-
-        
-        target_maker = target_maker if target_maker else source_maker
-        
-        named_shape = lazy_named_shape.to_named_shape(shape_obj)
-        
-        
-        target_maker.add_at(
-            named_shape.projection(shape_from_frame), pre=add_at_frame)
-        
-        #### remove from here
         target_maker.add_at(Coordinates().solid('top_ib').at('origin'), 'in_between', 'top')
         target_maker.add_at(Coordinates().solid('base_ib').at('origin'), 'in_between', 'base')
         
@@ -373,7 +318,9 @@ class CoreTest(unittest.TestCase):
     
     def plot_point(self, v, name):
         colour = COLOURS[len(self.points) % len(COLOURS)]
-        self.points.append((l.GVector(v), name, colour))
+        # Suppress roundoff at zero only for plotted diagnostic markers.
+        point = l.GVector([l.clean(value) for value in l.GVector(v).A[:3]])
+        self.points.append((point, name, colour))
         
     def render_points(self, maker):
         scale = 30
@@ -415,7 +362,9 @@ class CoreTest(unittest.TestCase):
         on_plane_align_pres_axis = tx * align_preserve_axis
         self.plot_point(on_plane_align_pres_axis, 'on_plane_align_pres_axis')
         
-        result = to_plane.I * tx * to_plane
+        result = l.rotAlign(preserve_axis, align_preserve_axis, plane_axis)
+        self.assertTrue((result * preserve_axis).is_approx_equal(preserve_axis))
+        self.assertAlmostEqual((result * align_preserve_axis).dot3D(plane_axis), 0)
         
         new_align_preserve_axis = result * align_preserve_axis
         self.plot_point(new_align_preserve_axis, 'new_align_preserve_axis')

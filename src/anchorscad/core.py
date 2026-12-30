@@ -970,49 +970,38 @@ def add_between(
     align_plane=None,
     target_maker=None,
 ):
-    """Creates a shape with the provided lazy_named_shape and the first parameter being
-    the length of the vector between the frames resulting in evaluating the target_from and
-    target_to. The shape's shape_from and shape_to AtSpecifiers are used as the align axis
-    of the the created shape. If specified, shape_add_at will be used to provide the 'shape_from'
-    actual location. Alignment of the axes perpendicular to the from-to axis can be done by
-    providing the align_axis and align_plane parameters.
-    Args:
-        source_maker: The Shape (Maker) that provides the target frames.
-        target_from: target_to: AtSpecifier for the from and to target frames.
-        lazy_named_shape: The factory of a named shape given a distance.
-        shape_from, shape_to: The frame (point only) that aligns with target frames.
-        shape_add_at: The frame actually used to add the object (with the alignment
-            computed from shape_from, shape_to alignment with target_from: target. if
-            not provided shape_from is used (essentially IDENITY).
-        align_axis, align_plane: The axis on the generated shape object that will be made
-            co-planar with the target object's align_plane axis. i.e. The plane defined by
-            the target object's align_plane normal vector.
-    """
+    """Place a shape built at the distance between two target anchors.
 
+    Align the direction from shape_from to shape_to with the direction from
+    target_from to target_to. Only the positions of the shape anchors matter.
+    By default shape_from lands on target_from. With shape_add_at, that point
+    lands on target_from instead, retaining the same span direction.
+
+    align_axis is a shape-local direction. Roll its transverse component into
+    the plane whose normal is align_plane in the target_from frame. Set either
+    to None to disable roll. Add the result to target_maker or source_maker.
+    """
     # Get start and end points.
     from_frame = target_from.apply(source_maker)
     from_vec = from_frame.get_translation()
     to_vec = target_to.apply(source_maker).get_translation()
 
     # Need the diff vector to align to.
-    diff_vector = from_vec - to_vec
+    diff_vector = to_vec - from_vec
 
     # The length allows us to build the shape now.
     length = diff_vector.length()
+    if length == 0:
+        raise IllegalParameterException("add_between requires distinct target points")
     shape_obj = lazy_named_shape.shape.build(length)
 
-    # Get the new shape's alignment vector.
-    shape_from_frame = shape_from.apply(shape_obj)
-    shape_to_frame = shape_to.apply(shape_obj)
-
-    # Get the frame of reference of the target point.
-    shape_add_at_frame = shape_add_at.apply(shape_obj) if shape_add_at else shape_from_frame
-    shape_add_at_frame_inv = shape_add_at_frame.I
-
-    world_shape_to = shape_to_frame * shape_add_at_frame_inv
-    world_shape_from = shape_from_frame * shape_add_at_frame_inv
-
-    align_vec = world_shape_from.get_translation() - world_shape_to.get_translation()
+    # Both points are in shape-local coordinates. Applying the inverse
+    # anchor frame here would also rotate the span by its local orientation.
+    start = shape_from.apply(shape_obj).get_translation()
+    end = shape_to.apply(shape_obj).get_translation()
+    align_vec = end - start
+    if align_vec.length() == 0:
+        raise IllegalParameterException("add_between requires distinct shape points")
     align_frame = l.rot_to_V(align_vec, diff_vector)
 
     # Axis alignment may be requested. The diff_vector will be the axis of rotation and the
@@ -1023,13 +1012,14 @@ def add_between(
         axis_alignment = l.rotAlign(diff_vector, align_axis_vec, align_plane_vec)
         align_frame = axis_alignment * align_frame
 
-    add_at_frame = l.translate(to_vec) * align_frame
+    pivot = shape_add_at.apply(shape_obj).get_translation() if shape_add_at else start
+    add_at_frame = l.translate(from_vec) * align_frame
 
     target_maker = target_maker if target_maker else source_maker
 
     named_shape = lazy_named_shape.to_named_shape(shape_obj)
 
-    target_maker.add_at(named_shape.projection(shape_from_frame), pre=add_at_frame)
+    target_maker.add_at(named_shape.projection(l.translate(pivot)), pre=add_at_frame)
 
     return target_maker
 
@@ -1189,16 +1179,15 @@ class Shape(ShapeNamer, ShapeMaker):
         target_maker=None,
     ):
         """Builds a shape of type cls between two nominated anchors.
-        Returns an AddBetween that allows the specification of the first and second
-        anchors. The the length of the difference between he 2 anchors is optionally
-        passed to the shape class constructor as a named parameter.
+        Returns the maker containing the new shape. The factory receives the
+        distance between the two target anchors.
         Args:
             target_from: at_spec() of the from anchor parameters.
             target_to: at_spec() of the to anchor parameters.
             lazy_named_shape: a lazy_shape() with the parameters to create the shape.
             shape_from: at_spec() of the anchor to connect to target_from
             shape_to: at_spec() of the anchor to connect to target_to
-            shape_add_at: at_spec() of an anchor point to offset the shape_from and shape_to
+            shape_add_at: optional point to place at target_from instead of shape_from
             align_axis: the shape axis to align to the align_plane in the shape frame of reference,
             align_plane: The plane to use for alignment of the align_axis in the target
                 frame of reference.
