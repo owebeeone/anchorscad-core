@@ -223,3 +223,12 @@ def test_excluded_unpublished_module_preserves_source_copy(tmp_path, monkeypatch
     monkeypatch.setattr(ar.importlib, 'import_module', lambda name: SimpleNamespace(RUNNER_EXCLUDE=True))
     status = runner.load_and_run_module()
     assert (tmp_path / status.source_file).read_text() == source.read_text()
+
+
+def test_no_write_parts_survives_worker_command(tmp_path):
+    runner = ar.AnchorScadRunner(['--no-write-parts', '--no-gen-stl', 'models'])
+    args = ar.AnchorScadRunner(list(runner.reconstruct())).argp
+    assert args.write_part_files is False and not args.gen_stl
+    worker = ar.ExampleRunner(str(tmp_path), 'models', '', args)
+    worker.parts_writer({'left': object()}, Fixture, 'example', 'base')
+    assert not list(tmp_path.iterdir())

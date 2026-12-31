@@ -309,6 +309,8 @@ class ExampleRunner:
         runner_example.openscad_out_file_size = os.stat(out_full_path).st_size
 
     def parts_writer(self, parts: Dict[str, Any], clz, example_name, base_example_name):
+        if self.argp.write_part_files is False:
+            return
         for part_name, obj in parts.items():
             self.file_writer(obj, clz, example_name, base_example_name, part_name)
 
