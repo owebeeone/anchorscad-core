@@ -68,6 +68,10 @@ def get_git_info(file_path: str) -> Optional[SourceRepo]:
         file_path_in_repo = os.path.relpath(file_abs_path, repo_root)
         file_path_in_repo = file_path_in_repo.replace(os.path.sep, '/')
 
+        # A pushed HEAD does not identify edits in the working file.
+        if is_on_origin and repo.status_file(file_path_in_repo) != pygit2.GIT_STATUS_CURRENT:
+            is_on_origin = False
+
         remote_url = repo.remotes['origin'].url
 
         repo_name = None

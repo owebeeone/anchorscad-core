@@ -162,7 +162,7 @@ class ExampleRunner:
         if self.attempted_source_repo:
             return
         self.attempted_source_repo = True
-        source_file = inspect.getfile(clz)
+        source_file = clz if isinstance(clz, str) else inspect.getfile(clz)
         self.source_repo = get_git_info(source_file)
         if not self.source_repo or not self.source_repo.is_on_origin:
             # Not on origin, so we need to copy the file to the output directory.
@@ -184,7 +184,7 @@ class ExampleRunner:
                 print(f"Error copying source file {source_file} to {self.copied_source_filename}: {e}")
 
     def get_example_record(self, clz, base_example_name) -> rs.RunnerExampleResults:
-        self.set_source_repo(clz)  # Set this up only for modules that have shapes.
+        self.set_source_repo(clz)
         results = self.runner_results.get(clz.__name__, None)
         if not results:
             line_number = inspect.getsourcelines(clz)[1]
@@ -627,14 +627,18 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             help='Set to false for selecting the default installation of openscad.',
         )
 
-    def run_module(self):
-        ex_runner = ExampleRunner(
+    def module_runner(self):
+        return ExampleRunner(
             out_dir=self.argp.out_dir,
             module_name=self.argp.dirs[1],
             out_file_format=self.argp.out_file_format,
             argp=self.argp,
         )
 
+    def run_module(self, ex_runner=None):
+        if ex_runner is None:
+            ex_runner = self.module_runner()
+            ex_runner.set_source_repo(self.module)
         core.render_examples(
             self.module,
             self.options,
@@ -721,7 +725,7 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             f.write(runner_status.to_json(indent=4))
         return runner_status
     
-    def write_runner_status_module_load_fail(self, module_name: str, exc: Exception):
+    def write_runner_status_module_load_fail(self, module_name: str, exc: Exception, ex_runner):
         """Writes a runner status file for a module that failed to load. The exception and stack trace
         are written to the module_load_error field.
         """
@@ -729,6 +733,8 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
             shape_results=[],
             examples_with_error_output=[],
             module_name=module_name,
+            source_repo=ex_runner.source_repo,
+            source_file=ex_runner.copied_source_filename,
             incomplete=True,
             module_load_error=[f"Exception: {type(exc).__name__}: {str(exc)}"] + 
                 traceback.format_exception(type(exc), exc, exc.__traceback__))
@@ -737,6 +743,9 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
     def load_and_run_module(self):
         module_name = self.argp.dirs[1]
         print(f'file={self.argp.dirs[0]}, module={module_name}')
+        # Paths may originate in helper modules that define no examples.
+        ex_runner = self.module_runner()
+        ex_runner.set_source_repo(self.argp.dirs[0])
         try:
             anchorscad_module = importlib.import_module(module_name)
         except Exception as e:
@@ -746,23 +755,21 @@ class AnchorScadRunner(core.ExampleCommandLineRenderer):
                 f'unable to load file={self.argp.dirs[0]}, module={module_name} e={e}\n'
                 f'PPATH={nl.join(os.environ["PYTHONPATH"].split(";"))}\n'
             )
-            self.write_runner_status_module_load_fail(module_name, e)
+            self.write_runner_status_module_load_fail(module_name, e, ex_runner)
             raise  # Prints the exception and stack trace.
 
         if hasattr(anchorscad_module, 'RUNNER_EXCLUDE'):
             if anchorscad_module.RUNNER_EXCLUDE:
                 sys.stderr.write('Excluded by RUNNER_EXCLUDE variable: ' f'{module_name}\n')
-                return
+                return ex_runner.write_runner_status()
         classes = core.find_all_shape_classes(anchorscad_module)
         if not classes:
-            return
+            return ex_runner.write_runner_status()
 
         self.module = anchorscad_module
         self.module_name = module_name
 
-        self.run_module()
-
-        return
+        return self.run_module(ex_runner)
 
     def run_file(self, filename):
         env = dict(self.env)

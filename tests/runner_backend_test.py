@@ -193,3 +193,33 @@ def test_main_stl_includes_only_anchor_references(tmp_path, monkeypatch):
     part, = entry.parts_model_files.values()
     assert mesh.Mesh.from_file(str(tmp_path / entry.stl_file)).x.max() == 3
     assert mesh.Mesh.from_file(str(tmp_path / part.stl_file)).x.max() == 1
+
+
+def test_helper_module_records_source_without_examples(tmp_path, monkeypatch):
+    from types import ModuleType
+    source = tmp_path / 'profile.py'
+    source.write_text('# profile helper')
+    args = ['--out_dir', str(tmp_path), str(source), 'models.profile']
+    runner = ar.AnchorScadRunner(args)
+    repo = ar.rs.SourceRepo(repo_name='group/demo', commit_id='a' * 40,
+                            file_path_in_repo='/src/models/profile.py', service='github',
+                            origin='https://github.com/group/demo.git', is_on_origin=True)
+    monkeypatch.setattr(ar, 'get_git_info', lambda path: repo if path == str(source) else None)
+    monkeypatch.setattr(ar.importlib, 'import_module', lambda name: ModuleType(name))
+    runner.load_and_run_module()
+    runner.on_completed(str(source), 'models.profile', {}, 0)
+    status, = runner.stats.module_stats
+    assert not status.shape_results and not status.incomplete
+    assert status.source_repo == repo
+    assert not status.source_file
+
+
+def test_excluded_unpublished_module_preserves_source_copy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    source = tmp_path / 'helper.py'
+    source.write_text('RUNNER_EXCLUDE = True')
+    runner = ar.AnchorScadRunner(['--out_dir', str(tmp_path), str(source), 'models.helper'])
+    monkeypatch.setattr(ar, 'get_git_info', lambda path: None)
+    monkeypatch.setattr(ar.importlib, 'import_module', lambda name: SimpleNamespace(RUNNER_EXCLUDE=True))
+    status = runner.load_and_run_module()
+    assert (tmp_path / status.source_file).read_text() == source.read_text()
